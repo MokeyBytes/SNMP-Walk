@@ -1,0 +1,12 @@
+Uptime for <host>:<port>
+  sysUpTime (raw):   123456789 hundredths of a second
+  sysUpTime (human): 14 day(s), 06:56:07
+
+Reboot detection from a single poll: this script cannot tell you whether the
+device rebooted. Only a SMALLER sysUpTime than an earlier poll of the same
+device is a signal of that, and even then it is genuinely ambiguous with the
+~497-day TimeTicks wrap (docs/03): a switch up 600 days with no reboot reads
+a smaller sysUpTime than one genuinely up 200 days. Keep your own poll
+history and compare against it; do not trust one reading in isolation.
+
+This output is from the offline lab (decision 4): a snmpsim fixture, never a capture from real hardware.

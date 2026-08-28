@@ -1,0 +1,14 @@
+Environmentals for <host>:<port>
+
+Power supplies (ENTITY-MIB entPhysicalClass=powerSupply(6), CISCO-ENTITY-FRU-CONTROL-MIB cefcFRUPowerOperStatus):
+  Switch 1 Power Supply A (entPhysicalIndex 1010): on
+  Switch 2 Power Supply A (entPhysicalIndex 2010): on
+
+Fans (ENTITY-MIB entPhysicalClass=fan(7)):
+  Switch 1 Fan Tray (entPhysicalIndex 1020): present, but cefcFanTrayOperStatus is unsupported on this agent (probe, never assume)
+  Switch 2 Fan Tray (entPhysicalIndex 2020): present, but cefcFanTrayOperStatus is unsupported on this agent (probe, never assume)
+
+Legacy path (CISCO-ENVMON-MIB, superseded by CISCO-ENTITY-FRU-CONTROL-MIB / CISCO-ENTITY-SENSOR-MIB on IOS-XE):
+  unsupported: agent does not implement CISCO-ENVMON-MIB (probe, never assume)
+
+This output is from the offline lab (decision 4): a snmpsim fixture, never a capture from real hardware.

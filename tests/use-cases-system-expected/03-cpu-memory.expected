@@ -1,0 +1,14 @@
+CPU and memory for <host>:<port>
+
+CPU (CISCO-PROCESS-MIB, cpmCPUTotalTable):
+  cpmCPUTotalIndex 1: 1-min 10%, 5-min 9%
+  cpmCPUTotalIndex 2: 1-min 7%, 5-min 6%
+
+Memory (CISCO-MEMORY-POOL-MIB, the older single-pool MIB):
+  unsupported: agent does not implement CISCO-MEMORY-POOL-MIB (probe, never assume)
+
+Memory (CISCO-ENHANCED-MEMPOOL-MIB, cempMemPoolTable, per stack member):
+  Switch 1 (cempMemPoolIndex 1): used 612345678 bytes, free 387654322 bytes, largest free block 190000000 bytes, 61.23% used
+  Switch 2 (cempMemPoolIndex 1): used 598112233 bytes, free 401887767 bytes, largest free block 205500000 bytes, 59.81% used
+
+This output is from the offline lab (decision 4): a snmpsim fixture, never a capture from real hardware.
