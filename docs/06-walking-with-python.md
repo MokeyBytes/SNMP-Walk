@@ -418,11 +418,15 @@ backend (decision 59).** Ask `snmpbulkwalk` to walk an OID with nothing
 beneath it anywhere in the whole MIB, and it does not return an empty
 result: it returns net-snmp's own "no more variables" text as data, once
 per requested repetition, each row carrying the OID you asked for instead
-of anything real:
+of anything real. `CISCO-STACKWISE-MIB::cswSwitchMacAddress`
+(`1.3.6.1.4.1.9.9.500.1.2.1.1.7`, cited in `reference/oids.csv`) is the
+lexicographically last populated column in this repository's fixture, with
+only two instances (`.1000`, `.2000`); asking for an instance number past
+those has nothing left anywhere in the whole tree:
 
 ```
-$ MIBS="" snmpbulkwalk -v2c -c public -Oqnet 127.0.0.1:11161 1.3.6.1.4.1.9.9.999.1
-.1.3.6.1.4.1.9.9.999.1 No more variables left in this MIB View (It is past the end of the MIB tree)
+$ MIBS="" snmpbulkwalk -v2c -c public -Oqnet 127.0.0.1:11161 1.3.6.1.4.1.9.9.500.1.2.1.1.7.9999
+.1.3.6.1.4.1.9.9.500.1.2.1.1.7.9999 No more variables left in this MIB View (It is past the end of the MIB tree)
 ... (ten lines, identical)
 ```
 
@@ -435,7 +439,7 @@ beneath it) regardless of the exact wording a given net-snmp build uses
 for "past the end". Both backends apply the same check.
 
 ```python
->>> backend.walk("1.3.6.1.4.1.9.9.999.1")
+>>> backend.walk("1.3.6.1.4.1.9.9.500.1.2.1.1.7.9999")
 []
 ```
 

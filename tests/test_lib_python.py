@@ -93,9 +93,12 @@ OID_IF_PHYS_ADDRESS_1 = "1.3.6.1.2.1.2.2.1.6.1"
 OID_IF_ADMIN_STATUS_1 = "1.3.6.1.2.1.2.2.1.7.1"
 OID_ENT_PHYSICAL_SERIAL_NUM_EMPTY = "1.3.6.1.2.1.47.1.1.1.1.11.1"
 OID_ENT_PHYSICAL_SERIAL_NUM_SET = "1.3.6.1.2.1.47.1.1.1.1.11.1000"
-# An OID with no data anywhere beneath it: past the end of the fixture's
-# whole tree, not just an unimplemented object (decision 59).
-OID_PAST_END_OF_TREE = "1.3.6.1.4.1.9.9.999.1"
+# A prefix with no data anywhere at or beneath it in the whole fixture:
+# cswSwitchMacAddress (cited, reference/oids.csv) is the lexicographically
+# last populated column in the fixture, with instances .1000 and .2000
+# only, so an instance number past those is past the end of the fixture's
+# whole tree, not merely an unimplemented object (decision 59).
+OID_PAST_END_OF_TREE = "1.3.6.1.4.1.9.9.500.1.2.1.1.7.9999"
 # CISCO-ENTITY-SENSOR-MIB::entSensorThresholdSeverity: cited in the table
 # (reference/oids.csv) but never emitted by lab/tools/generate_fixture.py,
 # so the lab genuinely does not implement it. A real object this repository
@@ -629,7 +632,7 @@ class IsStrictDescendantTests(unittest.TestCase):
         self.assertFalse(is_strict_descendant("1.3.6.1.2.1.2.2.1.2", "1.3.6.1.2.1.2.2.1.20"))
 
     def test_an_unrelated_oid_is_not_a_strict_descendant(self):
-        self.assertFalse(is_strict_descendant("1.3.6.1.2.1.2.2.1.2", "1.3.6.1.4.1.9.9.999.1"))
+        self.assertFalse(is_strict_descendant("1.3.6.1.2.1.2.2.1.2", OID_SYS_DESCR_0))
 
     def test_leading_dots_are_ignored(self):
         self.assertTrue(is_strict_descendant(".1.3.6.1.2.1.2.2.1.2", "1.3.6.1.2.1.2.2.1.2.1"))
@@ -643,7 +646,7 @@ class WalkPastEndOfTreeFabricatesNothingTests(unittest.TestCase):
     """
 
     def test_the_fabricated_end_of_view_rows_are_filtered_out(self):
-        prefix = "1.3.6.1.4.1.9.9.999.1"
+        prefix = OID_PAST_END_OF_TREE
         fabricated_line = (
             f'.{prefix} "No more variables left in this MIB View '
             '(It is past the end of the MIB tree)"\n'
