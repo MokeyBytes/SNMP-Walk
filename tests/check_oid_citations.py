@@ -8,10 +8,19 @@ the single place every OID in this repository is verified and cited;
 nothing downstream is permitted to introduce one that is not attributable
 to it.
 
-Every file in the repository is scanned by default, except ``.git/`` and
-anything that looks binary. There is no extension allowlist: a fabricated
-OID in a ``Makefile`` or a CI workflow file is exactly as much a defect as
-one in a Markdown document.
+When ROOT is inside a git work tree and git is available, only the files
+git considers in scope are scanned: tracked files plus untracked files
+that are not ignored (``git ls-files --cached --others
+--exclude-standard``). A gitignored directory, such as this effort's own
+working scratch, is process history, not reader-facing content, and a
+fabricated OID quoted there as evidence is not a defect. When ROOT is not
+a git work tree, or git is unavailable, the checker falls back to walking
+every file on disk, skipping only ``.git/`` and anything that looks
+binary; it does not attempt to parse ``.gitignore`` itself, since a
+partial reimplementation of those semantics would be worse than an honest
+fallback. Either way there is no extension allowlist: a fabricated OID in
+a ``Makefile`` or a CI workflow file is exactly as much a defect as one in
+a Markdown document, and the summary states which mode was used.
 
 The scan is per line. The only line-crossing case handled is a line that
 ends mid-OID, immediately followed by a line beginning with ``.`` and a
@@ -44,6 +53,7 @@ import csv
 import fnmatch
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -260,15 +270,80 @@ def is_excepted(oid: str, exception_patterns: list[str]) -> bool:
     return any(fnmatch.fnmatchcase(oid, pattern) for pattern in exception_patterns)
 
 
-def iter_scanned_files(root: Path):
-    """Walk every file under root, skipping .git/. There is no extension
-    allowlist: an unrecognised extension, or no extension at all, is
-    scanned exactly like any other text file. Whether a given file looks
-    binary or fails to decode is decided when it is read, not here, so
-    there is one place that answers that question rather than two."""
+def _git_scoped_files(root: Path) -> list[Path] | None:
+    """The files git considers in scope under root: tracked plus
+    untracked-but-not-ignored, as absolute paths. Returns None, meaning
+    "not applicable", when root is not inside a git work tree or git is
+    not available on PATH at all, so the caller can fall back to the full
+    walk rather than treating either case as an error.
+
+    Asks git rather than reimplementing ignore semantics: a partial
+    reimplementation of .gitignore is worse than an honest fallback. Uses
+    -z (NUL-separated output) and passes root via -C rather than through a
+    shell, so a repository path or a tracked file's own path containing a
+    space is handled correctly."""
+    try:
+        probe = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "--is-inside-work-tree"],
+            capture_output=True,
+            text=True,
+        )
+    except OSError:
+        return None
+    if probe.returncode != 0 or probe.stdout.strip() != "true":
+        return None
+
+    try:
+        listing = subprocess.run(
+            [
+                "git",
+                "-C",
+                str(root),
+                "ls-files",
+                "--cached",
+                "--others",
+                "--exclude-standard",
+                "-z",
+            ],
+            capture_output=True,
+        )
+    except OSError:
+        return None
+    if listing.returncode != 0:
+        return None
+
+    return [
+        root / os.fsdecode(relative)
+        for relative in listing.stdout.split(b"\x00")
+        if relative
+    ]
+
+
+def iter_scanned_files(root: Path) -> tuple[str, list[Path]]:
+    """Return (scan_mode, files). scan_mode is "git" when root is inside a
+    git work tree and git is available, in which case files is exactly the
+    git-scoped set from _git_scoped_files: tracked plus
+    untracked-but-not-ignored, so a gitignored directory is never scanned.
+    Otherwise scan_mode is "walk" and files is every file under root,
+    skipping .git/, matching the checker's original behaviour. Either way
+    there is no extension allowlist: an unrecognised extension, or no
+    extension at all, is scanned exactly like any other text file. Whether
+    a given file looks binary or fails to decode is decided when it is
+    read, not here, so there is one place that answers that question
+    rather than two."""
     excluded = {(root / rel).resolve() for rel in ALWAYS_EXCLUDED_RELATIVE_PATHS}
     checker_path = Path(__file__).resolve()
-    for path in sorted(root.rglob("*")):
+
+    git_files = _git_scoped_files(root)
+    if git_files is not None:
+        scan_mode = "git"
+        candidates = sorted(git_files)
+    else:
+        scan_mode = "walk"
+        candidates = sorted(root.rglob("*"))
+
+    files: list[Path] = []
+    for path in candidates:
         if not path.is_file():
             continue
         if any(part in SKIP_DIR_NAMES for part in path.relative_to(root).parts):
@@ -276,7 +351,8 @@ def iter_scanned_files(root: Path):
         resolved = path.resolve()
         if resolved == checker_path or resolved in excluded:
             continue
-        yield path
+        files.append(path)
+    return scan_mode, files
 
 
 def find_symlinked_dirs(root: Path) -> list[Path]:
@@ -350,7 +426,9 @@ def check(root: Path) -> int:
     binary_file_count = 0
     undecodable_files: list[Path] = []
 
-    for path in iter_scanned_files(root):
+    scan_mode, scanned_files = iter_scanned_files(root)
+
+    for path in scanned_files:
         text, is_binary = _read_scannable_text(path)
         if text is None:
             if is_binary:
@@ -384,10 +462,16 @@ def check(root: Path) -> int:
             files_with_oids += 1
 
     symlinked_dirs = find_symlinked_dirs(root)
+    mode_description = (
+        "git-tracked files only, ignored paths excluded"
+        if scan_mode == "git"
+        else "full filesystem walk, no git work tree found"
+    )
 
     if findings or undecodable_files:
         print(
-            f"OID citation check FAILED: {len(findings)} uncited OID(s), "
+            f"OID citation check FAILED ({mode_description}): "
+            f"{len(findings)} uncited OID(s), "
             f"{len(undecodable_files)} file(s) could not be decoded\n",
             file=sys.stderr,
         )
@@ -405,7 +489,8 @@ def check(root: Path) -> int:
         return 1
 
     print(
-        f"OID citation check passed: {checked_count} OID(s) checked "
+        f"OID citation check passed ({mode_description}): "
+        f"{checked_count} OID(s) checked "
         f"across {files_with_oids} file(s) "
         f"({len(exception_patterns)} exception(s) active, "
         f"{binary_file_count} binary file(s) skipped, "

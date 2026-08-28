@@ -12,6 +12,7 @@ installed.
 """
 
 import csv
+import os
 import subprocess
 import sys
 import tempfile
@@ -73,6 +74,56 @@ def _run_checker(tmp_path: Path):
         text=True,
         timeout=30,
     )
+
+
+def _git_env() -> dict:
+    """An environment for driving throwaway git fixtures that is isolated
+    from the developer's own global/system git config, so these tests do
+    not depend on a host identity being configured."""
+    env = dict(os.environ)
+    env["GIT_CONFIG_GLOBAL"] = "/dev/null"
+    env["GIT_CONFIG_SYSTEM"] = "/dev/null"
+    return env
+
+
+def _run_git(args, cwd: Path, env: dict) -> subprocess.CompletedProcess:
+    result = subprocess.run(
+        ["git", *args],
+        cwd=str(cwd),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, (
+        f"git {' '.join(args)} failed in {cwd}: {result.stdout}{result.stderr}"
+    )
+    return result
+
+
+def _init_git_repo_and_commit_all(tmp_path: Path) -> dict:
+    """git init the given directory and commit everything currently on
+    disk there, using a pinned identity so the test does not depend on the
+    host's git config. Returns the isolated env used, for any follow-up
+    git calls the test wants to make."""
+    env = _git_env()
+    _run_git(["init", "-q"], tmp_path, env)
+    _run_git(["add", "-A"], tmp_path, env)
+    _run_git(
+        [
+            "-c",
+            "user.email=builder@example.com",
+            "-c",
+            "user.name=Builder",
+            "commit",
+            "-q",
+            "-m",
+            "fixture",
+        ],
+        tmp_path,
+        env,
+    )
+    return env
 
 
 IF_DESCR_ROW = (
@@ -913,6 +964,109 @@ class CrossTableConsistencyTests(unittest.TestCase):
             [],
             f"enums.csv rows with an empty source_url: {blank}",
         )
+
+
+class GitScopedScanningTests(unittest.TestCase):
+    """The checker must scan only what the repository actually tracks: a
+    gitignored directory is process scratch, not reader-facing content, and
+    a fabricated OID inside one is not a defect. Decision 38."""
+
+    def setUp(self):
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.tmp_path = Path(self._tmpdir.name)
+
+    def tearDown(self):
+        self._tmpdir.cleanup()
+
+    def test_fabricated_oid_in_a_gitignored_directory_is_not_scanned(self):
+        fabricated = _oid(1, 3, 6, 1, 4, 1, 9, 9, 99999, 1, 2, 3)
+        _make_repo(
+            self.tmp_path,
+            [IF_DESCR_ROW],
+            {
+                ".gitignore": "scratch/\n",
+                "scratch/review-notes.md": f"Deliberately wrong: {fabricated}\n",
+            },
+        )
+        _init_git_repo_and_commit_all(self.tmp_path)
+
+        result = _run_checker(self.tmp_path)
+
+        combined = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 0, combined)
+        self.assertNotIn(fabricated, combined)
+
+    def test_fabricated_oid_in_a_non_ignored_file_in_the_same_repo_is_still_caught(self):
+        fabricated = _oid(1, 3, 6, 1, 4, 1, 9, 9, 88888, 4, 5, 6)
+        _make_repo(
+            self.tmp_path,
+            [IF_DESCR_ROW],
+            {
+                ".gitignore": "scratch/\n",
+                "scratch/review-notes.md": "Ignored scratch, no OIDs of note here.\n",
+                "docs/example.md": f"Walk `{fabricated}` to see the fabricated value.\n",
+            },
+        )
+        _init_git_repo_and_commit_all(self.tmp_path)
+
+        result = _run_checker(self.tmp_path)
+
+        combined = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0, combined)
+        self.assertIn(fabricated, combined)
+        self.assertIn("example.md", combined)
+
+    def test_non_git_directory_still_falls_back_to_the_full_walk(self):
+        fabricated = _oid(1, 3, 6, 1, 4, 1, 9, 9, 77777, 7, 8, 9)
+        _make_repo(
+            self.tmp_path,
+            [IF_DESCR_ROW],
+            {"docs/example.md": f"Walk `{fabricated}` to see the fabricated value.\n"},
+        )
+        # Deliberately no git init: this directory is not a work tree.
+
+        result = _run_checker(self.tmp_path)
+
+        combined = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0, combined)
+        self.assertIn(fabricated, combined)
+
+    def test_tracked_file_whose_path_contains_a_space_is_scanned(self):
+        fabricated = _oid(1, 3, 6, 1, 4, 1, 9, 9, 66666, 1, 1, 1)
+        _make_repo(
+            self.tmp_path,
+            [IF_DESCR_ROW],
+            {
+                "lab data/wrapped notes.md": (
+                    f"Walk `{fabricated}` to see the fabricated value.\n"
+                ),
+            },
+        )
+        _init_git_repo_and_commit_all(self.tmp_path)
+
+        result = _run_checker(self.tmp_path)
+
+        combined = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0, combined)
+        self.assertIn(fabricated, combined)
+        self.assertIn("wrapped notes.md", combined)
+
+    def test_success_summary_names_the_scan_mode(self):
+        _make_repo(self.tmp_path, [IF_DESCR_ROW], {"docs/example.md": "No OIDs here.\n"})
+        _init_git_repo_and_commit_all(self.tmp_path)
+
+        git_result = _run_checker(self.tmp_path)
+        self.assertEqual(git_result.returncode, 0, git_result.stdout + git_result.stderr)
+        self.assertIn("git", git_result.stdout.lower())
+
+        with tempfile.TemporaryDirectory() as other:
+            other_path = Path(other)
+            _make_repo(other_path, [IF_DESCR_ROW], {"docs/example.md": "No OIDs here.\n"})
+            walk_result = _run_checker(other_path)
+            self.assertEqual(
+                walk_result.returncode, 0, walk_result.stdout + walk_result.stderr
+            )
+            self.assertIn("walk", walk_result.stdout.lower())
 
 
 if __name__ == "__main__":
