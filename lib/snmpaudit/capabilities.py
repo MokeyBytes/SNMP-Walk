@@ -70,8 +70,18 @@ def _v3arch_asyncio_module() -> Any:
     return module
 
 
+def _normalise_protocol_name(name: str) -> str:
+    """Both spellings this repository's credentials file may carry resolve
+    to the same lookup key: pysnmp-flavoured (``SHA256``) and net-snmp's
+    own, hyphenated (``SHA-256``) — decision 51. Stripping the hyphen
+    before matching means the tables above only need to spell each name
+    one way.
+    """
+    return name.strip().upper().replace("-", "")
+
+
 def _resolve(name: str, table: dict[str, str], kind: str) -> Any:
-    key = name.strip().upper()
+    key = _normalise_protocol_name(name)
     attr_name = table.get(key)
     if attr_name is None:
         raise CapabilityError(

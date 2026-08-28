@@ -4,7 +4,7 @@ in this module is deferred into the methods that need it, so importing
 this whole package never requires pysnmp to be installed; only
 instantiating and calling this specific class does.
 
-Two things worth knowing before changing this file, both confirmed
+Three things worth knowing before changing this file, all confirmed
 directly against the offline lab rather than assumed:
 
 - ``walk_cmd`` defaults to walking the agent's *entire* remaining MIB, not
@@ -15,11 +15,19 @@ directly against the offline lab rather than assumed:
   makes it stop at the subtree boundary, matching what ``snmpbulkwalk``
   does by default and what ``SubprocessBackend`` therefore also does. See
   docs/06-walking-with-python.md for the reproduction.
-- ``str(varBind[0])`` and ``str(varBind[1])`` render the same way
-  ``snmpbulkwalk -Oqn`` does for the object types this repository walks:
-  a bare dotted OID with no leading dot, and an unquoted string. That
-  equivalence is what lets ``PysnmpBackend`` and ``SubprocessBackend``
-  return identical ``Row`` lists for the same walk.
+- ``str(varBind[0])`` renders a bare dotted OID with no leading dot, the
+  same as ``snmpbulkwalk -Oqn``. ``str(varBind[1])`` is *not* used
+  directly for the value: with no MIB compiled in, pysnmp cannot tell a
+  binary ``OctetString`` such as a MAC address from a printable one, and
+  its raw ``str()`` on binary bytes is unreadable control characters.
+  ``_render`` normalises through ``backends.render_octets``, the same
+  function ``SubprocessBackend`` uses, so both backends agree on a value
+  regardless of which one produced it (decision 58).
+- ``UdpTransportTarget.create`` raises ``pysnmp.error.PySnmpError``
+  directly, outside this package's own ``WalkError``, for a target it
+  cannot even resolve (a typo'd hostname, for instance). ``_target``
+  catches it and re-raises as ``WalkError``, so every failure this backend
+  can produce comes back through the one interface it declares.
 """
 
 from __future__ import annotations
@@ -28,15 +36,21 @@ import asyncio
 
 from ..credentials import Credentials
 from ..errors import diagnose
-from . import Row, WalkError
+from . import Row, WalkError, is_strict_descendant, render_octets
+
+
+def _render(value: object) -> str:
+    as_octets = getattr(value, "asOctets", None)
+    if as_octets is not None:
+        return render_octets(bytes(as_octets()))
+    return str(value)
 
 
 def _build_auth_data(credentials: Credentials):
     from pysnmp.hlapi.v3arch.asyncio import CommunityData, UsmUserData
 
-    if credentials.version in ("v1", "v2c"):
-        mp_model = 0 if credentials.version == "v1" else 1
-        return CommunityData(credentials.community, mpModel=mp_model)
+    if credentials.version == "v2c":
+        return CommunityData(credentials.community, mpModel=1)
 
     from ..capabilities import resolve_auth_protocol, resolve_priv_protocol
 
@@ -83,11 +97,15 @@ class PysnmpBackend:
         return asyncio.run(self._awalk(oid_prefix))
 
     async def _target(self):
+        from pysnmp.error import PySnmpError
         from pysnmp.hlapi.v3arch.asyncio import UdpTransportTarget
 
-        return await UdpTransportTarget.create(
-            (self._host, self._port), timeout=self._timeout, retries=self._retries
-        )
+        try:
+            return await UdpTransportTarget.create(
+                (self._host, self._port), timeout=self._timeout, retries=self._retries
+            )
+        except PySnmpError as exc:
+            raise WalkError(diagnose(str(exc))) from exc
 
     async def _aget(self, oid: str) -> Row | None:
         from pysnmp.hlapi.v3arch.asyncio import ContextData, SnmpEngine, get_cmd
@@ -114,7 +132,7 @@ class PysnmpBackend:
         value = var_bind[1]
         if isinstance(value, (NoSuchObject, NoSuchInstance, EndOfMibView)):
             return None
-        return Row(str(var_bind[0]), str(value))
+        return Row(str(var_bind[0]), _render(value))
 
     async def _awalk(self, oid_prefix: str) -> list[Row]:
         from pysnmp.hlapi.v3arch.asyncio import ContextData, SnmpEngine, walk_cmd
@@ -139,5 +157,12 @@ class PysnmpBackend:
                     f"at index {error_index}"
                 )
             for var_bind in var_binds:
-                rows.append(Row(str(var_bind[0]), str(var_bind[1])))
+                row_oid = str(var_bind[0])
+                if not is_strict_descendant(oid_prefix, row_oid):
+                    # decision 59: defence in depth alongside
+                    # SubprocessBackend's own check, so both backends
+                    # apply the same rule rather than relying on
+                    # lexicographicMode=False alone.
+                    continue
+                rows.append(Row(row_oid, _render(var_bind[1])))
         return rows

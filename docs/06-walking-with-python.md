@@ -1,8 +1,8 @@
 # Walking with Python
 
 This lesson covers `lib/snmpaudit`, the Python counterpart to the bash toolkit
-in `lib/snmp_common.sh`: the same four capabilities — credentials from a
-file, capability detection, MIB support probing, and error translation —
+in `lib/snmp_common.sh`: the same four capabilities (credentials from a
+file, capability detection, MIB support probing, and error translation),
 plus a choice of two backends, one over the `pysnmp` library and one that
 shells out to net-snmp's own command-line tools. It assumes `docs/01`
 through `docs/03` for the protocol and MIB material; nothing here restates
@@ -32,8 +32,8 @@ ImportError: cannot import name 'nextCmd' from 'pysnmp.hlapi' (unknown location)
 ```
 
 That is not a broken install. `pysnmp` 7.x removed the synchronous,
-camelCase `hlapi` entirely — there is no version compatibility shim, and
-there will not be one, because the maintainers moved to an asyncio-only
+camelCase `hlapi` entirely. There is no version compatibility shim, and
+there will not be one: the maintainers moved to an asyncio-only
 implementation on purpose (decision 11, decision 21). Every call is now
 snake_case, and it lives under a different import path:
 
@@ -49,6 +49,10 @@ from pysnmp.smi.rfc1902 import ObjectIdentity, ObjectType
 `nextCmd` is now `walk_cmd`; `getCmd` is `get_cmd`; `bulkCmd` is
 `bulk_cmd`. Every one of them is now `async def`, so it needs `await` and
 an event loop, not a bare function call.
+
+`tests/test_lib_python.py`'s `DeadApiReproductionTests` runs the import
+above and asserts it raises `ImportError`, so this claim stays true as
+pysnmp releases change.
 
 ## Getting one object
 
@@ -89,14 +93,19 @@ row = backend.get("1.3.6.1.2.1.1.1.0")
 Row(oid='1.3.6.1.2.1.1.1.0', value='Cisco IOS-XE Software, Catalyst 9300 Stack (2 members), Catalyst L3 Switch Software (CAT9K_IOSXE), Version 17.12.4, RELEASE SOFTWARE (fc3), Copyright (c) 1986-2025 by Cisco Systems, Inc. [SIMULATED - snmpsim fixture, not a hardware capture]')
 ```
 
+A target this backend cannot even resolve, such as a typo'd hostname,
+does not leak `pysnmp.error.PySnmpError` past this interface: `get()` and
+`walk()` raise `WalkError` for that too, the same as a wrong credential or
+a timeout.
+
 ## Walking: a gotcha `walk_cmd` will not warn you about
 
 `walk_cmd` takes one `ObjectType` and yields `varBinds` until it decides to
-stop. The natural assumption — it stops once the results leave the OID you
-asked for, the way `snmpbulkwalk` does by default — is wrong. Left at its
-own default, `walk_cmd` keeps going until it hits `endOfMibView`, which
-means the end of everything the agent has, not the end of the table you
-asked about:
+stop. The natural assumption is that it stops once the results leave the
+OID you asked for, the way `snmpbulkwalk` does by default. That assumption
+is wrong. Left at its own default, `walk_cmd` keeps going until it hits
+`endOfMibView`, which means the end of everything the agent has, not the
+end of the table you asked about:
 
 ```python
 rows = []
@@ -108,11 +117,11 @@ async for error_indication, error_status, error_index, var_binds in walk_cmd(
 ```
 
 Against the lab, `IF-MIB::ifDescr` has 22 rows, one per interface. This
-loop returns 1,638 — every remaining object in the fixture, because
+loop returns 1,638: every remaining object in the fixture, because
 nothing told `walk_cmd` to stop at the `ifDescr` boundary. The option that
 does is `lexicographicMode=False`, documented in pysnmp's own signature as
 stopping "when all response MIB variables leave the scope of initial MIB
-variables in `varBinds`" — the walk you actually wanted:
+variables in `varBinds`", the walk you actually wanted:
 
 ```python
 async for error_indication, error_status, error_index, var_binds in walk_cmd(
@@ -124,9 +133,12 @@ async for error_indication, error_status, error_index, var_binds in walk_cmd(
 ```
 
 `lib.snmpaudit.backends.pysnmp_backend.PysnmpBackend.walk()` always passes
-`lexicographicMode=False`, which is also what makes its output match
-`SubprocessBackend`'s: `snmpbulkwalk` stops at the subtree boundary by
-default, and now so does this.
+`lexicographicMode=False`. It also rejects, defensively, any row pysnmp
+still hands back that is not a strict descendant of the requested prefix
+(decision 59): `lexicographicMode=False` should already stop at the
+boundary, but the guard is unconditional so both backends enforce the same
+rule rather than one leaning on a library default. `SubprocessBackend`
+carries the identical check for its own reason, described below.
 
 ```python
 rows = backend.walk("1.3.6.1.2.1.2.2.1.2")
@@ -139,23 +151,32 @@ rows = backend.walk("1.3.6.1.2.1.2.2.1.2")
 
 ## Credentials from a file, never a literal or the command line
 
-`lib.snmpaudit.credentials` reads a flat `KEY=VALUE` file — the `.env`
+`lib.snmpaudit.credentials` reads a flat `KEY=VALUE` file: the `.env`
 shape this repository's own `.gitignore` already assumes (`.env` and
-`*.env` are ignored; `*.env.example` is kept) — never a command-line flag,
-so a community string or SNMPv3 passphrase never lands in shell history or
-another user's `ps` output.
+`*.env` are ignored; `*.env.example` is kept). `#` starts a comment only in
+column one; a `#` inside a value is kept literally, so a secret containing
+one is never silently truncated. The file must not be world-readable
+(decision 60): `load_credentials` refuses to read one that is, and refuses
+just as hard when it cannot determine the file's permissions at all,
+because loading a file this process cannot prove is protected is the
+unsafe direction to guess in.
+
+One credentials file, one format, shared by both language toolkits
+(decision 51). The canonical spelling follows net-snmp's own vocabulary,
+the same one `lib/snmp_common.sh` (the bash toolkit) reads and writes,
+since that is what a network engineer already reads in `snmpget --help`:
 
 SNMPv2c:
 
 ```
-SNMP_VERSION=v2c
+SNMP_VERSION=2c
 SNMP_COMMUNITY=public
 ```
 
 SNMPv3 `authPriv`:
 
 ```
-SNMP_VERSION=v3
+SNMP_VERSION=3
 SNMP_USERNAME=auditor
 SNMP_AUTH_PROTOCOL=SHA
 SNMP_AUTH_PASSWORD=<passphrase>
@@ -163,8 +184,17 @@ SNMP_PRIV_PROTOCOL=AES128
 SNMP_PRIV_PASSWORD=<passphrase>
 ```
 
+`load_credentials` also accepts this module's own older spellings
+(`SNMP_VERSION=v2c`/`v3`, and algorithm names without net-snmp's hyphen,
+such as `SHA256` for `SHA-256`), so a file written before this fix still
+loads; every file this repository ships uses the canonical, hyphenated,
+net-snmp spelling above. `SNMP_VERSION=1` is refused outright: this
+repository never speaks SNMPv1 (decision 5), and accepting it here would
+let a v1 file slip past `probe()`'s guarantee below, since `CommunityData`
+would build a v1 request while nothing else in this module expects one.
+
 `SNMP_CONTEXT` is optional and blank by default. `security_level` is never
-read from the file directly — it is derived from which secrets are
+read from the file directly. It is derived from which secrets are
 present, so a file cannot claim `authPriv` while leaving a passphrase out:
 
 ```python
@@ -183,6 +213,52 @@ Credentials(version='v2c', community=<redacted>)
 
 An SNMPv3 file's `repr()` shows the username (not a secret, and useful in
 a log line) and redacts both passphrases the same way.
+
+**How the secret actually stays out of the command line.** `PysnmpBackend`
+never has this problem: `CommunityData` and `UsmUserData` are Python
+objects, not command-line arguments. `SubprocessBackend` does, since it
+drives `snmpget`/`snmpbulkwalk` as external processes, and an earlier
+version of this module put the community string and both SNMPv3
+passphrases on that process's argument list with `-c`/`-A`/`-X`. That
+looked safe under the one check that is easy to reach for: `ps` never
+showed them, because net-snmp overwrites its own `argv` during option
+parsing. It was not safe at the moment the process was created. Execution
+auditing on the primary target (RHEL's `auditd`, watching `execve`)
+records the argument list *before* that overwrite happens, and a caller
+running under `set -x` prints it too (decision 57).
+
+The fix moves every secret out of the argument list entirely.
+`SubprocessBackend` writes a `snmp.conf` to a directory it creates with
+`tempfile.mkdtemp()`, outside this repository, chmods the directory `700`
+and the file `600`, and points `SNMPCONFPATH` at it for that one
+subprocess call. The file carries `defVersion`, `defCommunity` (v2c) or
+`defSecurityName`/`defSecurityLevel`/`defAuthType`/`defAuthPassphrase`/
+`defPrivType`/`defPrivPassphrase` (v3): net-snmp's own default-value
+directives, each documented in `man snmp.conf` as exactly what the
+matching command-line flag would have set. The directory is removed on
+exit, including when the caller raises. What is left in `argv` is only
+what was never a secret: the target, the OID, the timeout and retry
+counts, and the SNMPv3 context if one is set. Verified directly against
+the lab, with no `-c` anywhere on the command line:
+
+```
+$ SNMPCONFPATH=/tmp/snmpaudit-conf-xyz snmpget -Oqn 127.0.0.1:11161 1.3.6.1.2.1.1.5.0
+.1.3.6.1.2.1.1.5.0 lab-c9300-stack01
+```
+
+(`/tmp/snmpaudit-conf-xyz` stands in for the actual, randomly-named
+directory `tempfile.mkdtemp()` creates; the point being verified is that no
+`-c` flag appears anywhere on this command line at all.)
+
+This closes the gap for the two channels above (`execve` auditing,
+`set -x`), because the argument list itself no longer carries the secret.
+It does not, and cannot, close every channel a determined process on the
+same machine has: a `snmp.conf` readable only by its owner is still
+readable by that owner's other processes, and by root. That is the same
+limit any file-based secret has. `tests/test_lib_python.py`'s
+`SecretsNeverReachArgvTests` proves the argument-list half directly: a
+fake `snmpget` logs its own `$*`, and a v3 `authPriv` walk through
+`SubprocessBackend` leaves no passphrase in that log.
 
 ## Capability detection: refuse an unsupported algorithm cleanly
 
@@ -207,10 +283,14 @@ capabilities.resolve_auth_protocol("SHA512")    # CapabilityError if this pysnmp
 `resolve_auth_protocol` and `resolve_priv_protocol` are what
 `PysnmpBackend` calls internally when a `Credentials` object carries v3
 algorithm names, so a script never has to call them directly unless it
-wants to validate a credentials file up front. `SubprocessBackend` does
-the equivalent lookup against net-snmp's own `-a`/`-x` token spelling
-(`SHA-256`, `AES-192`, and so on, per `snmpget --help`) instead, for the
-same reason.
+wants to validate a credentials file up front. Both accept either
+spelling a credentials file may carry (`SHA256` or `SHA-256`; decision
+51). `SubprocessBackend` does the equivalent lookup, through its own
+`_cli_auth_token`/`_cli_priv_token`, against net-snmp's `-a`/`-x` token
+spelling instead, for the same reason and accepting the same two
+spellings; `tests/test_lib_python.py` unit-tests both directly, along
+with the `snmp.conf` lines and the non-secret argument list described
+above, with no network involved.
 
 ## MIB support probing: unsupported, never empty
 
@@ -245,15 +325,19 @@ probe(backend, "1.3.6.1.4.1.9.9.91.1.2.1.1.2.1.1")
 
 `probe()` does not swallow a real request failure into the same result.
 Wrong credentials or an unreachable agent raise `WalkError`, not
-`Support.UNSUPPORTED` — conflating the two is exactly the failure decision
-16 exists to prevent, and `tests/test_lib_python.py` asserts it directly.
+`Support.UNSUPPORTED`: conflating the two is exactly the failure decision
+16 exists to prevent. `tests/test_lib_python.py` asserts this by calling
+`probe()` itself with a wrong community string and checking it raises
+`WalkError`, for both backends, not by checking the lower-level `get()`
+call `probe()` happens to make internally; a version of `probe()` that
+caught `WalkError` and returned `UNSUPPORTED` would fail that assertion.
 
 ## Error translation
 
-`lib.snmpaudit.errors.diagnose()` takes whatever either backend hands it —
+`lib.snmpaudit.errors.diagnose()` takes whatever either backend hands it,
 a `pysnmp.proto.errind.ErrorIndication` instance, or the stderr text one
-of net-snmp's own tools printed — and returns a diagnosis instead of a
-bare exception:
+of net-snmp's own tools printed, and returns a diagnosis instead of a bare
+exception:
 
 ```
 >>> errors.diagnose("Timeout: No Response from 127.0.0.1:11161.")
@@ -264,8 +348,12 @@ pysnmp's own indications are matched by class name (`WrongDigest`,
 `DecryptionError`, `UnknownUserName`, and so on), not by their default
 message text, since that text is a constructor default individual raises
 can and do override. Anything not recognised keeps its own message
-instead of being swallowed silently — an unmapped failure that still says
+instead of being swallowed silently: an unmapped failure that still says
 what happened beats a generic one that hides it.
+`tests/test_lib_python.py`'s `ErrorTranslationTests` is table-driven over
+every pattern `diagnose()` matches and every pysnmp indication class it
+maps, so a deleted or reworded entry shows up as a specific failing case
+rather than a coincidentally-passing suite.
 
 ## The subprocess backend: when `pip install` is not an option
 
@@ -283,8 +371,31 @@ backend = SubprocessBackend("127.0.0.1", 11161, creds)
 rows = backend.walk("1.3.6.1.2.1.2.2.1.2")
 ```
 
-Both backends return the same `Row` list for the same walk against the
-lab:
+**Both backends return the same `Row` for the same request, across every
+SMI type this repository walks, not merely the printable-string case that
+happens to need no extra care.** That took pinning the rendering
+explicitly (decision 58), because neither underlying tool's default agrees
+with the other, or even with itself:
+
+- `SubprocessBackend` pins `MIBS=""` and the `-Oe`/`-Ot` output flags on
+  every call. Without them, `ifAdminStatus` prints `up` once this
+  repository's own MIB-fetch script (a later slice) has installed IF-MIB,
+  and `1` before that, which would have silently changed this lesson's
+  output the moment that other slice landed. Pinned, an enumerated
+  `INTEGER` always renders as its raw number and a `TimeTicks` always
+  renders as its raw hundredths-of-a-second count.
+- `PysnmpBackend`, with no MIB compiled in, already renders those two the
+  same raw way by default; nothing needed pinning there.
+- An `OctetString` is where the two tools disagree most: net-snmp quotes
+  every one and falls back to a space-separated hex dump for a binary
+  value like a MAC address, while pysnmp's raw `str()` on the same bytes
+  is unreadable control characters. Both backends now route an
+  `OctetString` value through the same function, `backends.render_octets`:
+  decoded ASCII text when every byte is printable, colon-separated
+  lowercase hex otherwise. Neither backend trusts its own tool's default
+  for this type any more.
+- An OID-valued object (`sysObjectID`, for instance) loses net-snmp's
+  leading dot on the way out, matching pysnmp's own `str()`.
 
 ```
 >>> PysnmpBackend("127.0.0.1", 11161, creds).walk("1.3.6.1.2.1.2.2.1.2") == \
@@ -293,16 +404,49 @@ True
 ```
 
 `tests/test_lib_python.py`'s `BothBackendsAgreeTests` asserts this for a
-walk, a single `get()`, and a MIB-support probe, so a script can switch
-backends without its output changing shape.
+walk, a single `get()`, a MIB-support probe, and a walk past the end of
+the agent's tree. `BothBackendsAgreeAcrossSmiTypesTests` widens the check
+to one cited object per SMI type this pinning covers: a non-printable
+`OctetString` (`ifPhysAddress`), an enumerated `INTEGER`
+(`ifAdminStatus`), a `TimeTicks` (`sysUpTime`), an OID-valued object
+(`sysObjectID`), and an empty string (`entPhysicalSerialNum`), each
+against its own pinned expected value, so a coincidental agreement on the
+wrong value cannot pass silently.
+
+**A walk past the end of the agent's tree returns no rows, from either
+backend (decision 59).** Ask `snmpbulkwalk` to walk an OID with nothing
+beneath it anywhere in the whole MIB, and it does not return an empty
+result: it returns net-snmp's own "no more variables" text as data, once
+per requested repetition, each row carrying the OID you asked for instead
+of anything real:
+
+```
+$ MIBS="" snmpbulkwalk -v2c -c public -Oqnet 127.0.0.1:11161 1.3.6.1.4.1.9.9.999.1
+.1.3.6.1.4.1.9.9.999.1 No more variables left in this MIB View (It is past the end of the MIB tree)
+... (ten lines, identical)
+```
+
+A caller counting rows reads that as ten interfaces, or ten anything,
+that do not exist. The fix is not matching that one message string:
+`backends.is_strict_descendant(prefix, oid)` rejects any row whose OID is
+not a proper descendant of the requested prefix, which is true of every
+one of those fake rows (their OID equals the prefix itself, not something
+beneath it) regardless of the exact wording a given net-snmp build uses
+for "past the end". Both backends apply the same check.
+
+```python
+>>> backend.walk("1.3.6.1.4.1.9.9.999.1")
+[]
+```
 
 **SNMPv3 note.** The offline lab is seeded with a v1/v2c-only fixture and
 has no SNMPv3 user configured (`docs/08`), so the `authPriv` code paths
-above — `resolve_auth_protocol`/`resolve_priv_protocol`, `UsmUserData`
-construction, and `SubprocessBackend`'s `-u`/`-l`/`-a`/`-x` argument
-building — are exercised by `tests/test_lib_python.py` as unit tests
-against real `pysnmp` objects and real argument lists, not by a live walk
-against the lab. Against a real switch configured per `docs/04`, the same
+above (`resolve_auth_protocol`/`resolve_priv_protocol`, `UsmUserData`
+construction, and `SubprocessBackend`'s `snmp.conf` directive building and
+non-secret argument list) are exercised by `tests/test_lib_python.py` as
+unit tests against real `pysnmp` objects and real, directly-inspected
+argument lists and directive lines, not by a live walk against the lab.
+Against a real switch configured per `docs/04`, the same
 `Credentials(version="v3", ...)` object drives both backends the same way
 the v2c examples above do.
 
