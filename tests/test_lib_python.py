@@ -452,11 +452,27 @@ class CredentialsFileTests(unittest.TestCase):
 
     def test_permissions_that_cannot_be_determined_fail_closed(self):
         # decision 60: undetermined is treated the same as world-readable,
-        # not the same as safe.
+        # not the same as safe. load_credentials checks existence before
+        # permissions, so Path.stat can't simply be made to always raise:
+        # on Python 3.13+, Path.exists() calls os.path.exists() directly
+        # and never touches Path.stat at all, but on 3.12 it still calls
+        # self.stat(follow_symlinks=...) internally, and a blanket mock
+        # breaks that existence check instead of reaching the permission
+        # check this test means to exercise. follow_symlinks is exists()'s
+        # own tell: the production permission check
+        # (_refuse_unless_protected) calls file_path.stat() with no
+        # arguments, so only that call, on both Python versions, is made
+        # to fail.
         path = write_credentials_file("SNMP_VERSION=v2c\nSNMP_COMMUNITY=public\n")
+
+        def _stat_side_effect(*args, **kwargs):
+            if "follow_symlinks" in kwargs:
+                return os.stat(path)
+            raise OSError("boom")
+
         try:
             with unittest.mock.patch(
-                "lib.snmpaudit.credentials.Path.stat", side_effect=OSError("boom")
+                "lib.snmpaudit.credentials.Path.stat", side_effect=_stat_side_effect
             ), self.assertRaises(CredentialsError):
                 load_credentials(path)
         finally:

@@ -155,9 +155,9 @@ Debian means editing `/etc/snmp/snmp.conf` and commenting out that line.
 ## Where the MIB files actually come from in 2026
 
 Standard, non-Cisco MIBs are usually already on disk. RHEL's `net-snmp-libs`
-package, pulled in automatically by `dnf install net-snmp-utils`, installs 68 MIB
-files under `/usr/share/snmp/mibs`, covering `IF-MIB`, `SNMPv2-MIB`, and the rest of
-the IETF-standard set most walks need. Check what's already there before fetching
+package, pulled in automatically by `dnf install net-snmp-utils`, installs 68 MIB files
+under `/usr/share/snmp/mibs`, covering `IF-MIB`, `SNMPv2-MIB`, and the rest of the
+IETF-standard set most walks need. Check what's already there before fetching
 anything, with `ls /usr/share/snmp/mibs`. When a module genuinely isn't shipped, its
 source is the RFC that defines it, plain text, no login required, at
 `https://www.rfc-editor.org/rfc/rfcNNNN.txt`.
