@@ -39,6 +39,32 @@ CITED = load_citations()
 records: list[tuple[str, str, str]] = []
 _seen_oids: set[str] = set()
 
+# Objects this generator refuses to answer, because their own defining
+# module declares them not-accessible: their value exists only inside the
+# instance identifier of the row they index, and a real agent never
+# returns them directly (decision 47). entAliasLogicalIndexOrZero was the
+# one case this rule used to be applied to by hand; the CDP, LLDP and VTP
+# rows below are the same rule, not a special case, and this table is
+# where the next one goes too.
+NOT_ACCESSIBLE: dict[tuple[str, str], str] = {
+    ("ENTITY-MIB", "entAliasLogicalIndexOrZero"): (
+        "RFC 4133: not-accessible, forms the entAliasMappingTable index"
+    ),
+    ("CISCO-VTP-MIB", "vlanTrunkPortIfIndex"): (
+        "CISCO-VTP-MIB.my:1870: not-accessible, forms the "
+        "vlanTrunkPortTable index"
+    ),
+    ("CISCO-CDP-MIB", "cdpCacheIfIndex"): (
+        "CISCO-CDP-MIB.my:329: not-accessible, forms the cdpCacheTable index"
+    ),
+    ("CISCO-CDP-MIB", "cdpCacheDeviceIndex"): (
+        "CISCO-CDP-MIB.my:343: not-accessible, forms the cdpCacheTable index"
+    ),
+    ("LLDP-MIB", "lldpLocPortNum"): (
+        "LLDP-MIB.my:1121: not-accessible, forms the lldpLocPortTable index"
+    ),
+}
+
 
 def cite(module: str, name: str) -> str:
     try:
@@ -54,6 +80,13 @@ def rec(module: str, name: str, instance: str | int | None, tag: str, value: obj
     """Append one .snmprec line. instance is appended as '.<instance>' to
     the citation table's own OID; None means the citation is already a
     complete instance OID (used for scalars, which callers pass '0')."""
+    if (module, name) in NOT_ACCESSIBLE:
+        raise SystemExit(
+            f"fixture generator refuses to answer a not-accessible object: "
+            f"{module}::{name} ({NOT_ACCESSIBLE[(module, name)]}). Its "
+            "value lives only in the instance OID of the row it indexes; "
+            "decode it from there instead of asking the agent for it."
+        )
     base = cite(module, name)
     full = f"{base}.{instance}" if instance not in (None, "") else base
     if full in _seen_oids:
@@ -186,11 +219,15 @@ for if_index in sorted(IF_META):
     rec("IF-MIB", "ifOperStatus", if_index, "2", oper)
     rec("IF-MIB", "ifLastChange", if_index, "67", 4500 * if_index)
 
-    # 32-bit counters: modest, teaching-scale traffic; deliberately not
-    # reconciled mod 2**32 against the 64-bit counters below, since this
-    # is synthetic data, not a real capture.
-    in_octets = 900_000_000 + if_index * 1_234_567
-    out_octets = 700_000_000 + if_index * 987_654
+    # ifInOctets/ifOutOctets and ifHCInOctets/ifHCOutOctets are the same
+    # counter at two widths (Counter32 and Counter64), so the 32-bit value
+    # must be the 64-bit value's low 32 bits, not an independently chosen
+    # number. hc_in_octets/hc_out_octets are the authoritative traffic
+    # figures; in_octets/out_octets are derived from them.
+    hc_in_octets = 12_345_678_900 + if_index * 987_654_321
+    hc_out_octets = 9_876_543_210 + if_index * 123_456_789
+    in_octets = hc_in_octets % 2**32
+    out_octets = hc_out_octets % 2**32
     rec("IF-MIB", "ifInOctets", if_index, "65", in_octets)
     in_discards = 12 if if_index == 3 else 0
     in_errors = 47 if if_index == 3 else 0
@@ -204,8 +241,8 @@ for if_index in sorted(IF_META):
 
     # ifXTable
     rec("IF-MIB", "ifName", if_index, "4", name)
-    rec("IF-MIB", "ifHCInOctets", if_index, "70", in_octets * 37)
-    rec("IF-MIB", "ifHCOutOctets", if_index, "70", out_octets * 41)
+    rec("IF-MIB", "ifHCInOctets", if_index, "70", hc_in_octets)
+    rec("IF-MIB", "ifHCOutOctets", if_index, "70", hc_out_octets)
     rec("IF-MIB", "ifConnectorPresent", if_index, "2", 2 if is_logical else 1)
     rec("IF-MIB", "ifAlias", if_index, "4", alias)
 
@@ -243,6 +280,10 @@ FDB_ENTRIES = [
 ]
 for mac, bridge_port, status in FDB_ENTRIES:
     arcs = mac_decimal_arcs(mac)
+    # dot1dTpFdbAddress is read-only (RFC 4188), unlike the not-accessible
+    # index columns above: a real agent does return it, so the fixture
+    # does too, even though the MAC is also the row's own index.
+    rec("BRIDGE-MIB", "dot1dTpFdbAddress", arcs, "4x", mac_hex(mac))
     rec("BRIDGE-MIB", "dot1dTpFdbPort", arcs, "2", bridge_port)
     rec("BRIDGE-MIB", "dot1dTpFdbStatus", arcs, "2", status)
 
@@ -279,7 +320,9 @@ for vlan_id, vlan_name in VLANS.items():
 TRUNK_IF_INDEXES = list(TE_UPLINKS) + [PO1]
 TRUNK_VLANS_ENABLED = vlan_bitmap_hex([1, 10, 20, 99])
 for if_index in TRUNK_IF_INDEXES:
-    rec("CISCO-VTP-MIB", "vlanTrunkPortIfIndex", if_index, "2", if_index)
+    # vlanTrunkPortIfIndex itself is not-accessible (see NOT_ACCESSIBLE):
+    # it is this table's index, so the ifIndex it names is only ever
+    # recoverable from the instance OID, not from a GET on the column.
     rec("CISCO-VTP-MIB", "vlanTrunkPortVlansEnabled", if_index, "4x", TRUNK_VLANS_ENABLED)
     rec("CISCO-VTP-MIB", "vlanTrunkPortNativeVlan", if_index, "2", 99)
     rec("CISCO-VTP-MIB", "vlanTrunkPortDynamicStatus", if_index, "2", 1)  # trunking
@@ -288,12 +331,13 @@ for if_index in TRUNK_IF_INDEXES:
 # ENTITY-MIB: containment tree, two chassis, modules, PSUs, fans, optics
 # ---------------------------------------------------------------------------
 
+STACK = 11
+CONTAINER = 5
 CHASSIS = 3
 MODULE = 9
 POWER_SUPPLY = 6
 FAN = 7
 SENSOR = 8
-OTHER = 1
 PORT = 10
 
 TRUE, FALSE = 1, 2
@@ -344,12 +388,26 @@ def add_entity(**kwargs) -> Entity:
     return entity
 
 
+# The stack super-container. RFC 4133: "a chassis may only be contained
+# within a stack", and stack(11) is "intended to group together multiple
+# chassis entities" — the two chassis below are its only children, and it
+# is the containment tree's single root.
+stack_root = add_entity(
+    index=1,
+    contained_in=0,
+    entity_class=STACK,
+    rel_pos=0,
+    name="Stack",
+    descr="Cisco Catalyst 9300 stack (simulated)",
+    is_fru=FALSE,
+)
+
 # Switch 1 (active, stack member 1)
 chassis1 = add_entity(
     index=1000,
-    contained_in=0,
+    contained_in=stack_root.index,
     entity_class=CHASSIS,
-    rel_pos=0,
+    rel_pos=1,
     name="Switch 1",
     descr="Cisco Catalyst 9300-48P Switch (simulated)",
     sw_rev="17.12.4",
@@ -369,9 +427,28 @@ module1 = add_entity(
     model="C9300-48P",
     is_fru=FALSE,
 )
+# PSU and fan bays: RFC 4133 says "all removable physical entities should
+# be modeled within a container entity", so each FRU sits inside a
+# container(5) row rather than directly under the chassis.
+psu_bay1 = add_entity(
+    index=1005,
+    contained_in=1000,
+    entity_class=CONTAINER,
+    rel_pos=2,
+    name="Switch 1 Power Supply Bay A",
+    is_fru=FALSE,
+)
+fan_bay1 = add_entity(
+    index=1006,
+    contained_in=1000,
+    entity_class=CONTAINER,
+    rel_pos=3,
+    name="Switch 1 Fan Bay",
+    is_fru=FALSE,
+)
 psu1 = add_entity(
     index=1010,
-    contained_in=1000,
+    contained_in=psu_bay1.index,
     entity_class=POWER_SUPPLY,
     rel_pos=1,
     name="Switch 1 Power Supply A",
@@ -382,7 +459,7 @@ psu1 = add_entity(
 )
 fan1 = add_entity(
     index=1020,
-    contained_in=1000,
+    contained_in=fan_bay1.index,
     entity_class=FAN,
     rel_pos=1,
     name="Switch 1 Fan Tray",
@@ -394,7 +471,7 @@ temp_sensor1 = add_entity(
     index=10001,
     contained_in=1000,
     entity_class=SENSOR,
-    rel_pos=1,
+    rel_pos=4,
     name="Switch 1 Chassis Temp Sensor",
     is_fru=FALSE,
 )
@@ -402,9 +479,9 @@ temp_sensor1 = add_entity(
 # Switch 2 (standby, stack member 2)
 chassis2 = add_entity(
     index=2000,
-    contained_in=0,
+    contained_in=stack_root.index,
     entity_class=CHASSIS,
-    rel_pos=1,
+    rel_pos=2,
     name="Switch 2",
     descr="Cisco Catalyst 9300-48P Switch (simulated)",
     sw_rev="17.12.4",
@@ -424,9 +501,25 @@ module2 = add_entity(
     model="C9300-48P",
     is_fru=FALSE,
 )
+psu_bay2 = add_entity(
+    index=2005,
+    contained_in=2000,
+    entity_class=CONTAINER,
+    rel_pos=2,
+    name="Switch 2 Power Supply Bay A",
+    is_fru=FALSE,
+)
+fan_bay2 = add_entity(
+    index=2006,
+    contained_in=2000,
+    entity_class=CONTAINER,
+    rel_pos=3,
+    name="Switch 2 Fan Bay",
+    is_fru=FALSE,
+)
 psu2 = add_entity(
     index=2010,
-    contained_in=2000,
+    contained_in=psu_bay2.index,
     entity_class=POWER_SUPPLY,
     rel_pos=1,
     name="Switch 2 Power Supply A",
@@ -437,7 +530,7 @@ psu2 = add_entity(
 )
 fan2 = add_entity(
     index=2020,
-    contained_in=2000,
+    contained_in=fan_bay2.index,
     entity_class=FAN,
     rel_pos=1,
     name="Switch 2 Fan Tray",
@@ -449,7 +542,7 @@ temp_sensor2 = add_entity(
     index=20001,
     contained_in=2000,
     entity_class=SENSOR,
-    rel_pos=1,
+    rel_pos=4,
     name="Switch 2 Chassis Temp Sensor",
     is_fru=FALSE,
 )
@@ -498,7 +591,10 @@ for member, host_if_index in TRANSCEIVER_HOST_IF_INDEX.items():
     add_entity(
         index=transceiver_index,
         contained_in=host_entity_index,
-        entity_class=OTHER,
+        # module(9), not other(1): an SFP+ is a removable self-contained
+        # sub-system, exactly what module(9) names, not a class that
+        # matches none of the supported values.
+        entity_class=MODULE,
         rel_pos=1,
         name=f"{short_name} SFP+ Module",
         descr="10GBASE-SR SFP+ transceiver (simulated)",
@@ -541,8 +637,8 @@ for entity in entities:
     rec("ENTITY-MIB", "entPhysicalIsFRU", idx, "2", entity.is_fru)
 
 # entAliasMappingIdentifier: only physical ports have a logical ifIndex.
-# entAliasLogicalIndexOrZero is not-accessible (RFC 4133 index component)
-# and is correctly never returned by a real agent, so it is not emitted.
+# entAliasLogicalIndexOrZero, its index component, is in NOT_ACCESSIBLE
+# and is therefore never emitted.
 for if_index, entity_index in PORT_ENTITY_INDEX.items():
     if_index_oid = f"{cite('IF-MIB', 'ifIndex')}.{if_index}"
     rec("ENTITY-MIB", "entAliasMappingIdentifier", f"{entity_index}.0", "6", if_index_oid)
@@ -688,7 +784,7 @@ PORT_SECURITY = {
     1: (TRUE, 3, 1),  # Gi1/0/1: enabled, max 3, currently 1 learned
     9: (TRUE, 3, 1),  # Gi2/0/1: enabled, max 3, currently 1 learned
     2: (FALSE, 1, 0),  # Gi1/0/2: not enabled
-    10: (FALSE, 1, 0),  # Gi2/0/1: not enabled
+    10: (FALSE, 1, 0),  # Gi2/0/2: not enabled
 }
 for if_index, (enabled, max_secure, current) in PORT_SECURITY.items():
     rec("CISCO-PORT-SECURITY-MIB", "cpsIfPortSecurityEnable", if_index, "2", enabled)
@@ -722,8 +818,9 @@ NEIGHBOURS = {
 for member, neighbour in NEIGHBOURS.items():
     if_index = neighbour["if_index"]
     idx = f"{if_index}.1"
-    rec("CISCO-CDP-MIB", "cdpCacheIfIndex", idx, "2", if_index)
-    rec("CISCO-CDP-MIB", "cdpCacheDeviceIndex", idx, "2", 1)
+    # cdpCacheIfIndex and cdpCacheDeviceIndex are not-accessible (see
+    # NOT_ACCESSIBLE): both arcs of idx above are the table's own index,
+    # recoverable only by decoding the instance OID.
     ip_octets = "".join(f"{int(o):02x}" for o in neighbour["ip"].split("."))
     rec("CISCO-CDP-MIB", "cdpCacheAddress", idx, "4x", ip_octets)
     rec("CISCO-CDP-MIB", "cdpCacheDeviceId", idx, "4", neighbour["device_id"])
@@ -733,7 +830,8 @@ for member, neighbour in NEIGHBOURS.items():
 
     local_port_num = 100 + if_index  # == dot1dBasePort for this port
     local_name = IF_META[if_index][1]
-    rec("LLDP-MIB", "lldpLocPortNum", local_port_num, "2", local_port_num)
+    # lldpLocPortNum is not-accessible (see NOT_ACCESSIBLE): it is this
+    # table's index, recoverable only by decoding the instance OID.
     rec("LLDP-MIB", "lldpLocPortId", local_port_num, "4", local_name)
     rec("LLDP-MIB", "lldpLocPortDesc", local_port_num, "4", IF_META[if_index][0])
 
@@ -772,6 +870,95 @@ for entity_index, (used, free, largest_free) in MEMORY_READINGS.items():
     rec("CISCO-ENHANCED-MEMPOOL-MIB", "cempMemPoolUsed", idx, "66", used)
     rec("CISCO-ENHANCED-MEMPOOL-MIB", "cempMemPoolFree", idx, "66", free)
     rec("CISCO-ENHANCED-MEMPOOL-MIB", "cempMemPoolLargestFree", idx, "66", largest_free)
+
+# ---------------------------------------------------------------------------
+# Referential integrity (decision 46): the citation checker and cite()
+# guarantee every OID this file emits is attributable to
+# reference/oids.csv, which says nothing about whether the relationships
+# between the values it emits actually hold. Eight later slices join on
+# exactly those relationships, so a dangling reference must abort the
+# build rather than produce a file. This runs after every table above has
+# been built and before anything is written to disk.
+# ---------------------------------------------------------------------------
+
+
+def assert_referential_integrity() -> None:
+    entity_by_index = {entity.index: entity for entity in entities}
+
+    # Containment: exactly one root, every parent resolves, no cycle.
+    roots = [entity for entity in entities if entity.contained_in == 0]
+    if len(roots) != 1:
+        raise SystemExit(
+            "referential integrity: expected exactly one containment "
+            f"root (entPhysicalContainedIn == 0), found {len(roots)}: "
+            f"{[entity.index for entity in roots]}"
+        )
+    for entity in entities:
+        if entity.contained_in == 0:
+            continue
+        if entity.contained_in not in entity_by_index:
+            raise SystemExit(
+                f"referential integrity: entPhysicalIndex {entity.index} "
+                f"({entity.name}) is contained in {entity.contained_in}, "
+                "which does not exist"
+            )
+    for entity in entities:
+        visited = {entity.index}
+        current = entity
+        while current.contained_in != 0:
+            current = entity_by_index[current.contained_in]
+            if current.index in visited:
+                raise SystemExit(
+                    "referential integrity: containment cycle reaching "
+                    f"entPhysicalIndex {entity.index} ({entity.name})"
+                )
+            visited.add(current.index)
+
+    # Every ifIndex referenced outside IF_META resolves to a real interface.
+    def require_if_index(if_index: int, where: str) -> None:
+        if if_index not in IF_META:
+            raise SystemExit(
+                f"referential integrity: {where} references ifIndex "
+                f"{if_index}, which does not exist"
+            )
+
+    # Every entPhysicalIndex referenced outside entities[] exists.
+    def require_entity_index(entity_index: int, where: str) -> None:
+        if entity_index not in entity_by_index:
+            raise SystemExit(
+                f"referential integrity: {where} references "
+                f"entPhysicalIndex {entity_index}, which does not exist"
+            )
+
+    for if_index, entity_index in PORT_ENTITY_INDEX.items():
+        require_if_index(if_index, "PORT_ENTITY_INDEX")
+        require_entity_index(entity_index, "PORT_ENTITY_INDEX")
+
+    for host_if_index in TRANSCEIVER_HOST_IF_INDEX.values():
+        require_if_index(host_if_index, "TRANSCEIVER_HOST_IF_INDEX")
+
+    for neighbour in NEIGHBOURS.values():
+        require_if_index(neighbour["if_index"], "NEIGHBOURS")
+
+    for group, profile, base_ports in (
+        (1, POE_PROFILE_SW1, GI_PORTS_SW1),
+        (2, POE_PROFILE_SW2, GI_PORTS_SW2),
+    ):
+        for port in profile:
+            if_index = base_ports[port - 1]
+            require_if_index(if_index, f"POE_PROFILE_SW{group}")
+            require_entity_index(
+                PORT_ENTITY_INDEX[if_index], f"POE_PROFILE_SW{group}"
+            )
+
+    for if_index in BRIDGE_PORT_IF_INDEXES:
+        require_if_index(if_index, "BRIDGE_PORT_IF_INDEXES")
+
+    for entity_index in MEMORY_READINGS:
+        require_entity_index(entity_index, "MEMORY_READINGS")
+
+
+assert_referential_integrity()
 
 # ---------------------------------------------------------------------------
 # Write, sorted in component-wise numeric OID order

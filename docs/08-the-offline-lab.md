@@ -11,11 +11,12 @@ real hardware would have produced a genuine capture, sure, but it would also hav
 nobody reading this repository could reproduce the tests without buying the same switch.
 That trade wasn't close.
 
-So instead: every numeric OID this repository prints is cited against
+So instead, every numeric OID this repository prints is cited against
 `reference/oids.csv`, a table built from RFCs and Cisco's own MIB source. And every script
-runs for real against an SNMP agent that answers those OIDs the way a Catalyst 9300 stack
-would. The agent is [snmpsim](https://github.com/lextudio/snmpsim), seeded with a fixture
-file describing a two-member stack: `lab/data/c9300-stack.snmprec`.
+runs for real against an SNMP agent that answers those OIDs with invented but structurally
+realistic data, not a real Catalyst 9300's own answers. The agent is
+[snmpsim](https://github.com/lextudio/snmpsim), seeded with a fixture file describing a
+two-member stack: `lab/data/c9300-stack.snmprec`.
 
 **None of this data came from a real switch.** The sysDescr, serial numbers, interface
 counters, optical readings, and everything else the lab returns are invented for
@@ -33,10 +34,17 @@ A stack of two switches (`C9300-48P`), member 1 active and member 2 standby:
   `Te1/1/2`, `Te2/1/1`, `Te2/1/2`), a cross-stack port-channel (`Po1`), and a management
   SVI (`Vlan1`), with `ifTable`, `ifXTable`, and `EtherLike-MIB` duplex/error counters.
   One port (`Gi1/0/3`) is deliberately half-duplex with matching error counters, so the
-  port audit has a real duplex-mismatch signature to find.
-- A physical containment tree in `ENTITY-MIB`: two chassis, a module, a power supply, and
-  a fan per switch, one physical entity per port, and a transceiver with sensor readings
-  on each stack member's first uplink.
+  port audit has a real duplex-mismatch signature to find. `Po1` bundles `Te1/1/1` (on
+  member 1) and `Te2/1/1` (on member 2), whose CDP and LLDP neighbours are two different
+  hostnames, `core-sw1.example.invalid` and `core-sw2.example.invalid`. That's only a
+  legal wiring if those two are themselves a StackWise Virtual pair presenting as one
+  logical upstream switch, which is what this fixture assumes; it does not model either
+  core switch beyond that.
+- A physical containment tree in `ENTITY-MIB`, single-rooted the way RFC 4133 describes:
+  a `stack(11)` entity containing both chassis, a power supply bay and a fan bay
+  (`container(5)`) per chassis holding that chassis's power supply and fan, one physical
+  entity per port, and a transceiver (`module(9)`) with sensor readings on each stack
+  member's first uplink.
 - `entAliasMappingIdentifier` rows mapping each port's physical entity to its `ifIndex`,
   and `dot1dBasePortIfIndex` rows mapping bridge ports to `ifIndex`. The two numbering
   schemes are deliberately offset (bridge port = 100 + `ifIndex`), so a script that
@@ -51,7 +59,21 @@ A stack of two switches (`C9300-48P`), member 1 active and member 2 standby:
 
 Every OID above traces to a row in `reference/oids.csv`. `generate_fixture.py` looks up
 each object by MIB module and name and refuses to run if the table doesn't have it, so a
-typo can't ship as a fabricated OID.
+typo can't ship as a fabricated OID. Before it writes the fixture, it also checks its own
+referential integrity: every `ifIndex` a table points at must exist, every
+`entPhysicalIndex` a table points at must exist, and the containment tree must be a single
+acyclic structure with one root. A build that would produce a dangling reference aborts
+instead of shipping a file.
+
+**Four objects a real switch never answers directly are absent on purpose.**
+`vlanTrunkPortIfIndex`, `cdpCacheIfIndex`, `cdpCacheDeviceIndex` and `lldpLocPortNum` are
+all declared `not-accessible` in their own defining MIB: each one's value is the table's
+own index, not a column a `GET` can retrieve, so a real Catalyst 9300 answers nothing for
+any of them. The fixture used to serve all four anyway, which meant a script that joined
+on them would have passed against this lab and come back empty against hardware. Recovering
+each value means decoding the instance OID instead, exactly what `docs/03` teaches. The
+fixture does serve `dot1dTpFdbAddress`, which is `read-only` (RFC 4188) even though the MAC
+address is also that row's own index, because a real agent does return it.
 
 **One open question, worth flagging.** Cisco's own sensor MIB has no decibel-milliwatt
 type. Its type enumeration ends at `specialEnum(13)`, and the string doesn't appear
@@ -88,7 +110,7 @@ Once it's up, walk it with a real SNMP client:
 
 ```
 $ snmpwalk -v2c -c public 127.0.0.1:11161 1.3.6.1.2.1.1.1.0
-SNMPv2-MIB::sysDescr.0 = STRING: Cisco IOS-XE Software, Catalyst 9300 Stack (2 members), ...
+SNMPv2-MIB::sysDescr.0 = STRING: Cisco IOS-XE Software, Catalyst 9300 Stack (2 members), Catalyst L3 Switch Software (CAT9K_IOSXE), Version 17.12.4, RELEASE SOFTWARE (fc3), Copyright (c) 1986-2025 by Cisco Systems, Inc. [SIMULATED - snmpsim fixture, not a hardware capture]
 ```
 
 `11161` is unprivileged on purpose. Port 161, the standard SNMP port, needs root to bind;
@@ -140,8 +162,9 @@ runs against your own switch's actual data instead of the simulated stack. Two t
 worth knowing before you do:
 
 - The recorder walks the whole MIB tree it's given, which can take a while and put real
-  load on the switch's control plane. Point it at a subtree (append an OID to the command
-  above) rather than the whole device if you only need part of it.
+  load on the switch's control plane. There's no positional OID argument for narrowing
+  it; bound the walk with `--start-object` and `--stop-object` instead, each taking a
+  `MIB::Object` name or a numeric OID, if you only need part of the tree.
 - A recording is a snapshot. Counters, uptime, and anything else that changes on the real
   switch won't change in your recording, same as this repository's own fixture, just with
   real numbers behind it instead of invented ones.
