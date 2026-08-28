@@ -831,7 +831,10 @@ class BaselineBehaviourTests(unittest.TestCase):
         result = _run_checker(self.tmp_path)
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("1", result.stdout)  # one OID, one file
+        # "1 OID(s) checked", not a bare "1": "across 1 file(s)" also
+        # contributes a lone "1" to this line, so a bare-digit assertion
+        # here would still pass even if the OID count itself were wrong.
+        self.assertIn("1 OID(s) checked", result.stdout)
 
     def test_ignores_the_oids_csv_and_exceptions_file_themselves(self):
         fabricated = _oid(1, 3, 6, 1, 9, 9, 9, 9, 9)

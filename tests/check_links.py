@@ -39,12 +39,14 @@ Standard library only, so this runs unmodified on a stock enterprise host.
 
 from __future__ import annotations
 
-import os
 import re
-import subprocess
 import sys
 from pathlib import Path
 from urllib.parse import urlsplit
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from tests._scan_scope import scan_scope
 
 # [text](target) — target runs up to the first unescaped ')'. Markdown
 # link targets in this repository never contain a literal ')', so this
@@ -56,65 +58,13 @@ LINK_PATTERN = re.compile(r"\[[^\]]*\]\(([^)\s]+)\)")
 FENCE_PATTERN = re.compile(r"^\s*```")
 
 
-def _git_scoped_md_files(root: Path) -> list[Path] | None:
-    """The *.md files git considers in scope under root: tracked plus
-    untracked-but-not-ignored, as absolute paths. Returns None when root
-    is not inside a git work tree or git is unavailable, so the caller
-    falls back to a full walk rather than treating either as an error."""
-    try:
-        probe = subprocess.run(
-            ["git", "-C", str(root), "rev-parse", "--is-inside-work-tree"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-    except OSError:
-        return None
-    if probe.returncode != 0 or probe.stdout.strip() != "true":
-        return None
-
-    try:
-        listing = subprocess.run(
-            [
-                "git",
-                "-C",
-                str(root),
-                "ls-files",
-                "--cached",
-                "--others",
-                "--exclude-standard",
-                "-z",
-                "--",
-                "*.md",
-            ],
-            capture_output=True,
-            check=False,
-        )
-    except OSError:
-        return None
-    if listing.returncode != 0:
-        return None
-
-    return [
-        root / os.fsdecode(relative)
-        for relative in listing.stdout.split(b"\x00")
-        if relative
-    ]
-
-
 def iter_markdown_files(root: Path) -> tuple[str, list[Path]]:
-    """Return (scan_mode, files), mirroring
-    check_oid_citations.py's iter_scanned_files."""
-    git_files = _git_scoped_md_files(root)
-    if git_files is not None:
-        return "git-tracked files only, ignored paths excluded", sorted(git_files)
-
-    files = sorted(
-        path
-        for path in root.rglob("*.md")
-        if ".git" not in path.relative_to(root).parts
-    )
-    return "full filesystem walk (not a git work tree)", files
+    """Return (mode_description, files): every tracked or
+    untracked-but-not-ignored *.md file under root, or (when root is not
+    a git work tree) every *.md file found by a full filesystem walk.
+    Delegates the git-vs-walk decision to tests/_scan_scope.py, shared
+    with check_oid_citations.py's own iter_scanned_files (decision 71)."""
+    return scan_scope(root, "*.md")
 
 
 def strip_fenced_code_blocks(text: str) -> str:
@@ -146,6 +96,29 @@ def target_path(target: str) -> str:
     return target.split("#", 1)[0]
 
 
+def exists_case_sensitive(path: Path) -> bool:
+    """Like Path.exists(), except case-sensitive on every platform.
+    Path.exists() alone is case-insensitive on a case-insensitive
+    filesystem (macOS's default, notably: 'docs/Intro.md' is found by a
+    link written 'docs/intro.md'), which would let a case-mismatched
+    link pass a contributor's own local run and then break on the Linux
+    CI runner and in GitHub's own case-sensitive renderer. This walks
+    down from the filesystem root, checking each path component's exact
+    spelling against a real directory listing, since resolve() does not
+    correct case either -- it only normalises '..' and symlinks."""
+    resolved = path.resolve()
+    current = Path(resolved.anchor)
+    for part in resolved.relative_to(resolved.anchor).parts:
+        try:
+            names = {entry.name for entry in current.iterdir()}
+        except OSError:
+            return False
+        if part not in names:
+            return False
+        current = current / part
+    return True
+
+
 def check(root: Path) -> int:
     mode_description, files = iter_markdown_files(root)
 
@@ -170,7 +143,7 @@ def check(root: Path) -> int:
                     continue
                 total_links_checked += 1
                 resolved = (path.parent / rel).resolve()
-                if not resolved.exists():
+                if not exists_case_sensitive(resolved):
                     total_broken += 1
                     findings.append((path, lineno, target))
 

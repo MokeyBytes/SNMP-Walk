@@ -133,6 +133,31 @@ class FragmentSuffixTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
 
 
+class CaseSensitivityTests(unittest.TestCase):
+    """Path.exists() is case-insensitive on a case-insensitive filesystem
+    (macOS's default, notably), so a case-mismatched link would pass a
+    contributor's local `make check` there and then fail on the Linux CI
+    runner and in GitHub's own case-sensitive renderer. The check must be
+    case-sensitive on every platform, regardless of which one it runs on."""
+
+    def test_a_link_whose_case_does_not_match_the_real_filename_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write(root / "docs" / "Intro.md", "# Intro\n")
+            _write(root / "README.md", "See [intro](docs/intro.md).\n")
+            result = _run_checker(root)
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("docs/intro.md", result.stdout + result.stderr)
+
+    def test_a_link_whose_case_matches_the_real_filename_passes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write(root / "docs" / "Intro.md", "# Intro\n")
+            _write(root / "README.md", "See [intro](docs/Intro.md).\n")
+            result = _run_checker(root)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
 class GitScopedScanningTests(unittest.TestCase):
     def test_broken_link_in_a_gitignored_file_is_not_scanned(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -181,7 +206,11 @@ class SuccessSummaryTests(unittest.TestCase):
             _write(root / "README.md", "See [target](target.md) and [it again](target.md).\n")
             result = _run_checker(root)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertIn("2", result.stdout)
+            # "2 relative link(s) checked", not a bare "2": the file count
+            # ("across 2 markdown file(s)") also contributes a lone "2" to
+            # this line, so a bare-digit assertion here would still pass
+            # even if the link count itself were wrong.
+            self.assertIn("2 relative link(s) checked", result.stdout)
 
 
 class RealRepositoryTests(unittest.TestCase):
