@@ -1,0 +1,27 @@
+# OID citation checker exceptions.
+#
+# One line per entry: PATTERN, then whitespace, then '#' and a reason. The
+# reason is required; an entry without one is refused. A blank line, or a
+# line starting with '#', is ignored.
+#
+# PATTERN is matched against the literal OID text the checker extracted,
+# using shell-style glob syntax (fnmatch). A wildcard pattern ('*' or '?')
+# must carry literal leading arcs that descend from a row already in
+# reference/oids.csv, so a pattern can only ever narrow something the
+# citation table already vouches for. An entry like '*', '1.*', or
+# '1.3.6.1.4.1.*' licenses no such row and is refused, rather than
+# silently suppressing every finding under a whole vendor or standard
+# branch.
+#
+# This is the only suppression mechanism: it exists so a document can show
+# a deliberately fabricated OID as a teaching counter-example (for
+# instance, a lesson demonstrating what an invented, uncited OID looks
+# like) without failing the citation check. An entry here shows up in a
+# diff; a marker matched inside running prose would not, so there is no
+# inline alternative.
+#
+# No entries are needed by this slice. Add one here, with a reason
+# explaining why it is a deliberate fabrication rather than an omission,
+# the day a later slice actually needs one, for example:
+#
+#   1.3.6.1.4.1.9.9.999.1  # teaching counter-example in docs/02
