@@ -12,7 +12,7 @@
 # integer.
 #
 # Decision 27 is open: this platform's currently shipped sensor MIB,
-# CISCO-ENTITY-SENSOR-MIB, has no decibel-milliwatt type at all -- its
+# CISCO-ENTITY-SENSOR-MIB, has no decibel-milliwatt type at all: its
 # entSensorType enumeration ends at specialEnum(13) and the string "dBm"
 # appears nowhere in the module. This script never prints a dBm figure. A
 # watts(6) reading is shown in this platform's own base unit (watts) and
@@ -35,8 +35,12 @@ recipe_connect "$0" "Transceiver optics: CISCO-ENTITY-SENSOR-MIB readings for se
 
 _lookup() {
     # $1 = multi-line "INDEX VALUE" table, $2 = index. Prints the value,
-    # or nothing.
-    printf '%s\n' "$1" | awk -v i="$2" '$1==i{print $2; exit}'
+    # or nothing. ("x" $1) == ("x" i) forces a string comparison: awk's ==
+    # compares strnum operands numerically, and a two-part index elsewhere
+    # in this directory (cempMemPoolTable) makes that reachable ("1000.1"
+    # matching "1000.10"); this table's index is single-part, but the same
+    # comparison is used here for consistency with 03-cpu-memory.sh.
+    printf '%s\n' "$1" | awk -v i="$2" '("x" $1) == ("x" i) {print $2; exit}'
 }
 
 echo "Transceiver optics for $AGENT"
@@ -51,7 +55,7 @@ values="$(recipe_walk 1.3.6.1.4.1.9.9.91.1.1.1.1.4)"
 statuses="$(recipe_walk 1.3.6.1.4.1.9.9.91.1.1.1.1.5)"
 
 if [[ -z "$types" ]]; then
-    echo "unsupported: agent does not implement CISCO-ENTITY-SENSOR-MIB's entSensorValueTable"
+    echo "none found (no entSensorValueTable row returned by this agent)"
     echo
     recipe_simulated_notice
     exit 0

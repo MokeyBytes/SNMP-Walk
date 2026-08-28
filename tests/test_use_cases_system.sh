@@ -7,9 +7,12 @@
 #   - the bash and Python scripts produce byte-identical output against the
 #     same agent and credentials
 #   - the output is labelled simulated (decision 4)
+#   - each recipe's output matches a checked-in golden file (decision 70),
+#     since the bash/Python agreement check above cannot see a regression
+#     both languages share
 #   - the specific claim the recipe makes is independently recomputed here,
 #     from a value fetched directly with snmpget, and compared against what
-#     the recipe printed -- not merely that some expected token appears
+#     the recipe printed, not merely that some expected token appears
 #     (decision 41, decision 43): this is what makes the sensor-arithmetic
 #     and config-saved checks below mutation-proof
 #   - `shellcheck` is clean on every .sh file in the directory, `ruff` is
@@ -75,6 +78,15 @@ RECIPES=(
     06-config-saved
 )
 
+GOLDEN_DIR="$SCRIPT_DIR/use-cases-system-expected"
+
+# Strips the "AGENT" host:port each recipe prints on its own first line
+# down to a fixed placeholder, since a golden file must compare equal
+# regardless of which host/port a given run used.
+normalize_report() {
+    sed -E 's/[0-9]{1,3}(\.[0-9]{1,3}){3}:[0-9]+/<host>:<port>/'
+}
+
 echo "=== every recipe file exists, in both languages, plus the shared helpers and README ==="
 missing=0
 for name in "${RECIPES[@]}"; do
@@ -91,8 +103,14 @@ for extra in _recipe_lib.sh _recipe_lib.py README.md; do
         missing=1
     fi
 done
+for name in "${RECIPES[@]}"; do
+    if [[ ! -f "$GOLDEN_DIR/$name.expected" ]]; then
+        fail "$GOLDEN_DIR/$name.expected does not exist"
+        missing=1
+    fi
+done
 if [[ "$missing" -eq 0 ]]; then
-    pass "all twelve recipe scripts, both shared helpers, and the README exist"
+    pass "all twelve recipe scripts, both shared helpers, the README, and all six golden files exist"
 else
     echo "FATAL: use-cases/system/ is incomplete; skipping the rest of this suite." >&2
     exit 1
@@ -124,9 +142,10 @@ fi
 
 echo
 echo "=== the citation checker passes with these files in place ==="
-if command -v git >/dev/null 2>&1 && git -C "$REPO_ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-    git -C "$REPO_ROOT" add -A -- use-cases/system tests/test_use_cases_system.sh >/dev/null 2>&1 || true
-fi
+# No `git add` here: tests/check_oid_citations.py already scopes itself to
+# tracked files plus untracked-but-not-ignored ones (`git ls-files --cached
+# --others --exclude-standard`), so staging first is unnecessary and would
+# silently stage whatever else is sitting in the operator's working copy.
 if python3 "$REPO_ROOT/tests/check_oid_citations.py" "$REPO_ROOT"; then
     pass "tests/check_oid_citations.py passes with use-cases/system/ in place"
 else
@@ -172,10 +191,12 @@ run_recipe() {
 echo
 echo "=== each recipe: bash and Python produce byte-identical output, labelled simulated ==="
 declare -A OUT
+declare -A PY_OUT
 for name in "${RECIPES[@]}"; do
     sh_out="$(run_recipe "$name" sh)" || continue
     py_out="$(run_recipe "$name" py)" || continue
     OUT["$name"]="$sh_out"
+    PY_OUT["$name"]="$py_out"
     if [[ "$sh_out" == "$py_out" ]]; then
         pass "$name: bash and Python agree"
     else
@@ -191,6 +212,38 @@ $py_out"
         pass "$name: labelled simulated (decision 4)"
     else
         fail "$name: does not carry the simulated-output notice"
+    fi
+done
+
+echo
+echo "=== each recipe's output matches its checked-in golden file (decision 70) ==="
+# The bash/Python agreement check above is blind by construction to a
+# regression both languages share: they were built from one reading of
+# the same MIBs, and a mutation applied identically to both leaves that
+# check green (round-1 review, both axes). Each recipe's output is
+# diffed against a fixed baseline neither script's own author wrote
+# alongside it, which is the seam that check cannot see through.
+for name in "${RECIPES[@]}"; do
+    golden="$GOLDEN_DIR/$name.expected"
+    sh_out="${OUT[$name]:-}"
+    py_out="${PY_OUT[$name]:-}"
+    if [[ -z "$sh_out" || -z "$py_out" ]]; then
+        fail "$name: no captured output to compare against $golden (recipe run failed above)"
+        continue
+    fi
+    if diff -u <(printf '%s\n' "$sh_out" | normalize_report) <(normalize_report < "$golden") \
+        >"$WORK_DIR/$name.sh.golden.diff"; then
+        pass "$name.sh: output matches $golden"
+    else
+        fail "$name.sh: output differs from $golden:
+$(cat "$WORK_DIR/$name.sh.golden.diff")"
+    fi
+    if diff -u <(printf '%s\n' "$py_out" | normalize_report) <(normalize_report < "$golden") \
+        >"$WORK_DIR/$name.py.golden.diff"; then
+        pass "$name.py: output matches $golden"
+    else
+        fail "$name.py: output differs from $golden:
+$(cat "$WORK_DIR/$name.py.golden.diff")"
     fi
 done
 

@@ -1,0 +1,9 @@
+System identity for <host>:<port>
+  sysDescr:     Cisco IOS-XE Software, Catalyst 9300 Stack (2 members), Catalyst L3 Switch Software (CAT9K_IOSXE), Version 17.12.4, RELEASE SOFTWARE (fc3), Copyright (c) 1986-2025 by Cisco Systems, Inc. [SIMULATED - snmpsim fixture, not a hardware capture]
+  sysObjectID:  1.3.6.1.4.1.9.1.2494 -> CISCO-PRODUCTS-MIB::ciscoCat9300FixedSwitchStack (reference/oids.csv)
+  sysName:      lab-c9300-stack01
+  sysContact:   netops@example.invalid
+  sysLocation:  Offline lab (simulated, no physical device)
+  sysServices:  6
+
+This output is from the offline lab (decision 4): a snmpsim fixture, never a capture from real hardware.

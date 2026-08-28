@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Recipe 4: environmentals -- power supplies and fans.
+"""Recipe 4: environmentals, power supplies and fans.
 
 Finds power-supply and fan entities the honest way, from ENTITY-MIB's own
 entPhysicalClass (powerSupply(6), fan(7); RFC 4133), rather than assuming
 an index. Power state comes from CISCO-ENTITY-FRU-CONTROL-MIB's
 cefcFRUPowerOperStatus. Fan state is supposed to come from the same MIB's
 cefcFanTrayOperStatus, added to reference/oids.csv specifically so this
-recipe could try it -- and on this lab it is genuinely unsupported
+recipe could try it, and on this lab it is genuinely unsupported
 (decision 16: probe, never assume), so this script reports the fan entity
 as present without an operational status, rather than inventing one. It
 also probes the legacy CISCO-ENVMON-MIB path, unsupported here too.
@@ -21,8 +21,6 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _recipe_lib
-
-from lib.snmpaudit.mib_support import Support, probe
 
 _ENTITY_CLASS_BASE = "1.3.6.1.2.1.47.1.1.1.1.5"
 _ENTITY_NAME_BASE = "1.3.6.1.2.1.47.1.1.1.1.7"
@@ -51,7 +49,7 @@ def main() -> None:
 
     classes = _recipe_lib.walk(backend, _ENTITY_CLASS_BASE)
     if not classes:
-        print("unsupported: agent does not implement entPhysicalTable at all")
+        print("none found (no entPhysicalTable row returned by this agent)")
         print()
         print(_recipe_lib.simulated_notice())
         return
@@ -105,8 +103,8 @@ def main() -> None:
         "Legacy path (CISCO-ENVMON-MIB, superseded by CISCO-ENTITY-FRU-CONTROL-MIB / "
         "CISCO-ENTITY-SENSOR-MIB on IOS-XE):"
     )
-    envmon_support = probe(backend, f"{_ENVMON_ROOT}.1.3.1.6.1")
-    if envmon_support == Support.SUPPORTED:
+    envmon_support = _recipe_lib.probe_populated_column(backend, f"{_ENVMON_ROOT}.1.5.1.3")
+    if envmon_support == "supported":
         print("  supported on this agent, but this recipe reads the paths above instead")
     else:
         print("  unsupported: agent does not implement CISCO-ENVMON-MIB (probe, never assume)")

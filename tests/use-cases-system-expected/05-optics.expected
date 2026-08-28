@@ -1,0 +1,23 @@
+Transceiver optics for <host>:<port>
+
+Te1/1/1 SFP+ Module (SFP-10G-SR, entPhysicalIndex 11091, on TenGigabitEthernet1/1/1):
+  Te1/1/1 rx power: watts, 0.00040 W (0.40 mW), status ok
+  Te1/1/1 tx power: watts, 0.00063 W (0.63 mW), status ok
+  Te1/1/1 voltage: voltsDC, 3.30 V, status ok
+  Te1/1/1 bias current: amperes, 0.03000 A, status ok
+  Te1/1/1 temperature: celsius, 34.5 C, status ok
+
+Te2/1/1 SFP+ Module (SFP-10G-SR, entPhysicalIndex 21091, on TenGigabitEthernet2/1/1):
+  Te2/1/1 rx power: watts, 0.00035 W (0.35 mW), status ok
+  Te2/1/1 tx power: watts, 0.00060 W (0.60 mW), status ok
+  Te2/1/1 voltage: voltsDC, 3.29 V, status ok
+  Te2/1/1 bias current: amperes, 0.02950 A, status ok
+  Te2/1/1 temperature: celsius, 36.1 C, status ok
+
+This platform's sensor MIB (CISCO-ENTITY-SENSOR-MIB) defines no decibel-milliwatt
+type: its entSensorType enumeration ends at specialEnum(13) and the string "dBm"
+appears nowhere in the module (decision 27). Power readings above are in watts
+(and derived milliwatts), never dBm; converting to dBm (10 x log10(power_in_mW))
+is your own arithmetic on that linear value, not something this platform reports.
+
+This output is from the offline lab (decision 4): a snmpsim fixture, never a capture from real hardware.

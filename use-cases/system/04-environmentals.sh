@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Recipe 4: environmentals -- power supplies and fans.
+# Recipe 4: environmentals, power supplies and fans.
 #
 # Finds power-supply and fan entities the honest way, from ENTITY-MIB's
 # own entPhysicalClass (powerSupply(6), fan(7); RFC 4133), rather than
 # assuming an index. Power state comes from
 # CISCO-ENTITY-FRU-CONTROL-MIB's cefcFRUPowerOperStatus. Fan state is
 # supposed to come from the same MIB's cefcFanTrayOperStatus, added to
-# reference/oids.csv specifically so this recipe could try it -- and on
+# reference/oids.csv specifically so this recipe could try it, and on
 # this lab it is genuinely unsupported (decision 16: probe, never assume),
 # so this script reports the fan entity as present without an operational
 # status, rather than inventing one. It also probes the legacy
@@ -29,7 +29,7 @@ echo
 
 classes="$(recipe_walk 1.3.6.1.2.1.47.1.1.1.1.5)"
 if [[ -z "$classes" ]]; then
-    echo "unsupported: agent does not implement entPhysicalTable at all"
+    echo "none found (no entPhysicalTable row returned by this agent)"
     echo
     recipe_simulated_notice
     exit 0
@@ -74,7 +74,12 @@ fi
 echo
 
 echo "Legacy path (CISCO-ENVMON-MIB, superseded by CISCO-ENTITY-FRU-CONTROL-MIB / CISCO-ENTITY-SENSOR-MIB on IOS-XE):"
-envmon_probe="$(snmp_probe_mib "$AGENT" 1.3.6.1.4.1.9.9.13)"
+# A bounded walk of one column (ciscoEnvMonSupplyState, cited in
+# reference/oids.csv) rather than the whole MIB root, and never a GET on
+# a guessed row instance (decision 72). _recipe_lib.py's
+# probe_populated_column walks the same column, so the two languages
+# cannot disagree by guessing different rows.
+envmon_probe="$(snmp_probe_mib "$AGENT" 1.3.6.1.4.1.9.9.13.1.5.1.3)"
 case "$envmon_probe" in
     supported) echo "  supported on this agent, but this recipe reads the paths above instead" ;;
     unsupported) echo "  unsupported: agent does not implement CISCO-ENVMON-MIB (probe, never assume)" ;;

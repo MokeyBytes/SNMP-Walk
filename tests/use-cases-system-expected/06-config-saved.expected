@@ -1,0 +1,18 @@
+Config-saved check for <host>:<port>
+  ccmHistoryRunningLastChanged: 91234567 (10 day(s), 13:25:45 since reinitialisation)
+  ccmHistoryRunningLastSaved:   45678901 (5 day(s), 06:53:09 since reinitialisation)
+  ccmHistoryStartupLastChanged: 12345678 (1 day(s), 10:17:36 since reinitialisation)
+
+  VERDICT: unsaved changes exist. The running config changed after it was last
+  saved to startup (91234567 > 45678901). A reload now would lose those changes.
+
+Caveat: this verdict assumes sysUpTime has not wrapped between the change and the
+save it is compared against. ccmHistoryRunningLastChanged and
+ccmHistoryRunningLastSaved are both TimeTicks against the same ~497-day wrap
+(docs/03; 02-uptime-reboot spells out the fuller caveat this doesn't repeat): if
+that wrap happened between the two, LastChanged can read smaller than LastSaved
+even though the change genuinely came later, which would flip this verdict. Keep
+your own poll history on a switch up anywhere near that long; do not trust one
+reading in isolation.
+
+This output is from the offline lab (decision 4): a snmpsim fixture, never a capture from real hardware.

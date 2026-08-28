@@ -33,18 +33,24 @@ echo "CPU (CISCO-PROCESS-MIB, cpmCPUTotalTable):"
 one_min="$(recipe_walk 1.3.6.1.4.1.9.9.109.1.1.1.1.7)"
 five_min="$(recipe_walk 1.3.6.1.4.1.9.9.109.1.1.1.1.8)"
 if [[ -z "$one_min" ]]; then
-    echo "  unsupported: agent does not implement cpmCPUTotalTable"
+    echo "  none found (no cpmCPUTotalTable row returned by this agent)"
 else
     while IFS=' ' read -r idx one_val; do
         [[ -z "$idx" ]] && continue
-        five_val="$(printf '%s\n' "$five_min" | awk -v i="$idx" '$1==i{print $2}')"
+        five_val="$(printf '%s\n' "$five_min" | awk -v i="$idx" '("x" $1) == ("x" i) {print $2; exit}')"
         echo "  cpmCPUTotalIndex $idx: 1-min ${one_val}%, 5-min ${five_val:-unavailable}%"
     done <<< "$one_min"
 fi
 echo
 
 echo "Memory (CISCO-MEMORY-POOL-MIB, the older single-pool MIB):"
-memory_pool_probe="$(snmp_probe_mib "$AGENT" 1.3.6.1.4.1.9.9.48)"
+# A bounded walk of one column (ciscoMemoryPoolType, cited in
+# reference/oids.csv) rather than the whole MIB root: this MIB's table is
+# indexed by which pool a platform actually exposes, which this script
+# cannot guess, so the column is walked instead of GETting a specific row
+# (decision 72). _recipe_lib.py's probe_populated_column walks the same
+# column, so the two languages cannot disagree by guessing different rows.
+memory_pool_probe="$(snmp_probe_mib "$AGENT" 1.3.6.1.4.1.9.9.48.1.1.1.1)"
 case "$memory_pool_probe" in
     supported)
         echo "  supported on this agent, but this recipe reads CISCO-ENHANCED-MEMPOOL-MIB"
@@ -64,13 +70,19 @@ used_rows="$(recipe_walk 1.3.6.1.4.1.9.9.221.1.1.1.1.7)"
 free_rows="$(recipe_walk 1.3.6.1.4.1.9.9.221.1.1.1.1.8)"
 largest_rows="$(recipe_walk 1.3.6.1.4.1.9.9.221.1.1.1.1.9)"
 if [[ -z "$used_rows" ]]; then
-    echo "  unsupported: agent does not implement CISCO-ENHANCED-MEMPOOL-MIB either"
+    echo "  none found (no cempMemPoolTable row returned by this agent)"
 else
     while IFS=' ' read -r idx used; do
         [[ -z "$idx" ]] && continue
         phys_idx="${idx%%.*}"
-        free="$(printf '%s\n' "$free_rows" | awk -v i="$idx" '$1==i{print $2}')"
-        largest="$(printf '%s\n' "$largest_rows" | awk -v i="$idx" '$1==i{print $2}')"
+        # cempMemPoolTable's index is two-part (entPhysicalIndex.cempMemPoolIndex,
+        # e.g. "1000.1"), and awk's == compares strnum operands numerically,
+        # so "1000.1" would otherwise also match "1000.10". Prepending a
+        # non-numeric character on both sides of the comparison forces a
+        # string match; "exit" stops after the first, so a later row never
+        # overwrites this one across multiple lines.
+        free="$(printf '%s\n' "$free_rows" | awk -v i="$idx" '("x" $1) == ("x" i) {print $2; exit}')"
+        largest="$(printf '%s\n' "$largest_rows" | awk -v i="$idx" '("x" $1) == ("x" i) {print $2; exit}')"
         name="$(recipe_get_value "1.3.6.1.2.1.47.1.1.1.1.7.$phys_idx")" || name="entPhysicalIndex $phys_idx"
         total=$(( used + free ))
         pct="$(recipe_percent "$used" "$total" 2)"

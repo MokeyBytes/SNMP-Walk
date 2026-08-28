@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Recipe 1: system identity. What does this device say it is?
 
-Gets the seven SNMPv2-MIB system scalars (RFC 3418) and decodes
+Gets the six SNMPv2-MIB system scalars (RFC 3418) and decodes
 sysObjectID to a product name using reference/oids.csv's own
 CISCO-PRODUCTS-MIB rows, rather than a hardcoded lookup table: this
 script cannot print a model name reference/oids.csv doesn't already cite.
@@ -30,6 +30,13 @@ def main() -> None:
     sys_object_id = _recipe_lib.get_value(backend, "1.3.6.1.2.1.1.2.0")
     if sys_object_id is None:
         raise SystemExit("sysObjectID: agent has no such object")
+    # get_value returning None only tells us the object was absent; an
+    # empty string is a successful fetch, and net-snmp returns exactly
+    # that for an unconfigured sysContact/sysLocation on a real switch
+    # (the normal state, not an error). "or" folds both a failed fetch and
+    # an empty value into "(not set)" here, matching 01-system-identity.sh's
+    # explicit emptiness check on the same four scalars: neither language
+    # may print one for absence and the other for an empty string.
     sys_name = _recipe_lib.get_value(backend, "1.3.6.1.2.1.1.5.0") or "(not set)"
     sys_contact = _recipe_lib.get_value(backend, "1.3.6.1.2.1.1.4.0") or "(not set)"
     sys_location = _recipe_lib.get_value(backend, "1.3.6.1.2.1.1.6.0") or "(not set)"

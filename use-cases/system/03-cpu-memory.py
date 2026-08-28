@@ -26,8 +26,6 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _recipe_lib
 
-from lib.snmpaudit.mib_support import Support, probe
-
 
 def main() -> None:
     args = _recipe_lib.parse_args(
@@ -45,7 +43,7 @@ def main() -> None:
         for row in _recipe_lib.walk(backend, "1.3.6.1.4.1.9.9.109.1.1.1.1.8")
     }
     if not one_min:
-        print("  unsupported: agent does not implement cpmCPUTotalTable")
+        print("  none found (no cpmCPUTotalTable row returned by this agent)")
     else:
         for row in one_min:
             idx = _recipe_lib.index_of(row, "1.3.6.1.4.1.9.9.109.1.1.1.1.7")
@@ -54,8 +52,10 @@ def main() -> None:
     print()
 
     print("Memory (CISCO-MEMORY-POOL-MIB, the older single-pool MIB):")
-    memory_pool_support = probe(backend, "1.3.6.1.4.1.9.9.48.1.1.1.5.1")
-    if memory_pool_support == Support.SUPPORTED:
+    memory_pool_support = _recipe_lib.probe_populated_column(
+        backend, "1.3.6.1.4.1.9.9.48.1.1.1.1"
+    )
+    if memory_pool_support == "supported":
         print(
             "  supported on this agent, but this recipe reads CISCO-ENHANCED-MEMPOOL-MIB"
         )
@@ -78,7 +78,7 @@ def main() -> None:
         for row in _recipe_lib.walk(backend, "1.3.6.1.4.1.9.9.221.1.1.1.1.9")
     }
     if not used_rows:
-        print("  unsupported: agent does not implement CISCO-ENHANCED-MEMPOOL-MIB either")
+        print("  none found (no cempMemPoolTable row returned by this agent)")
     else:
         for row in used_rows:
             idx = _recipe_lib.index_of(row, "1.3.6.1.4.1.9.9.221.1.1.1.1.7")

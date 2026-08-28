@@ -12,6 +12,11 @@ file's own directory on sys.path, which every recipe script does first.
   walk to its own subtree (decision 52) and reject a row that is not a
   strict descendant of it (decision 59), so this file does not repeat that
   check.
+- ``probe_populated_column``: whether an optional MIB is implemented,
+  decided by a bounded walk of one column it always populates rather than
+  a walk of its whole root or a GET on a guessed row instance (decision
+  72), mirroring ``_recipe_lib.sh``'s ``snmp_probe_mib`` call against the
+  same column.
 - ``decode_sys_object_id`` / ``enum_label``: look a value up in
   reference/oids.csv or reference/enums.csv rather than hardcoding a decode
   table, so a recipe can only ever report a product identity or an
@@ -102,6 +107,23 @@ def walk(backend, base_oid: str) -> list[Row]:
         raise SystemExit(str(exc)) from exc
 
 
+def probe_populated_column(backend, column_oid: str) -> str:
+    """"supported" or "unsupported": whether the agent implements the MIB
+    that owns ``column_oid``, decided by a bounded walk of one column
+    (decision 72), never a walk of an entire MIB root and never a GET on a
+    guessed row instance. ``column_oid`` must be a column a MIB, once
+    implemented, always carries at least one row for: CISCO-MEMORY-POOL-MIB's
+    ciscoMemoryPoolType and CISCO-ENVMON-MIB's ciscoEnvMonSupplyState both
+    qualify and are cited in reference/oids.csv. A row's index (which
+    ciscoMemoryPoolType value a given platform actually uses, for
+    instance) varies and cannot be guessed; walking the column sidesteps
+    that entirely. Mirrors _recipe_lib.sh's snmp_probe_mib call against
+    the identical column, so both languages use one mechanism and cannot
+    disagree by guessing a row index the other one doesn't.
+    """
+    return "supported" if walk(backend, column_oid) else "unsupported"
+
+
 def index_of(row: Row, base_oid: str) -> str:
     """``row``'s OID with ``base_oid`` and its separating dot stripped,
     the same INDEX _recipe_lib.sh's recipe_walk prints."""
@@ -142,15 +164,19 @@ def enum_label(mib_module: str, object_name: str, value: int | str) -> str:
 
 def sensor_value(raw: int, scale: int, precision: int) -> str:
     """The exact decimal actual_value = raw x 10^scale_exponent x
-    10^(-precision), scale_exponent = (scale - 9) * 3. ``Decimal.scaleb``
-    is an exact power-of-ten shift, never a float operation, so this
-    always agrees with _recipe_lib.sh's recipe_sensor_value on the same
-    input.
+    10^(-precision), scale_exponent = (scale - 9) * 3. ``places =
+    precision - exponent`` is the number of digits to shift the decimal
+    point left; when it is negative the correct result is a
+    multiplication (shift right), not zero (decision 74: clamping a
+    negative ``places`` at zero silently drops that multiplication for
+    every scale above units). ``Decimal.scaleb`` is an exact power-of-ten
+    shift in either direction, never a float operation, so this always
+    agrees with _recipe_lib.sh's recipe_sensor_value on the same input.
     """
     exponent = (scale - 9) * 3
-    places = max(precision - exponent, 0)
+    places = precision - exponent
     value = Decimal(raw).scaleb(-places)
-    quantum = Decimal(1).scaleb(-places)
+    quantum = Decimal(1).scaleb(-places) if places > 0 else Decimal(1)
     return format(value.quantize(quantum), "f")
 
 

@@ -3,8 +3,12 @@
 # executed: `. "$(dirname "$0")/_recipe_lib.sh"`.
 #
 # Every recipe answers one operational question with one theme of walks
-# and gets against a live agent (docs/05, docs/08). This file holds only
-# what all six repeat:
+# and gets against a live agent (docs/05, docs/08). This file holds what
+# these recipes share: argument parsing and connecting (every recipe),
+# bounded gets and walks (every recipe), and a handful of lookup and
+# arithmetic helpers that some recipes call once and others call more than
+# once, kept here regardless, because their job is to make this file and
+# _recipe_lib.py agree exactly on the same input, not to save typing:
 #
 #   - argument parsing and connecting through lib/snmp_common.sh
 #   - recipe_get / recipe_walk: a bounded get and a bounded walk, enforcing
@@ -74,69 +78,26 @@ recipe_connect() {
     fi
 }
 
-_recipe_is_hex_octets() {
-    # Status 0 if $1 is net-snmp's space-separated hex-octet fallback for a
-    # non-printable OctetString ("00 11 22 ..."), status 1 otherwise.
-    local text="$1" token
-    [[ -z "$text" ]] && return 1
-    for token in $text; do
-        case "$token" in
-            [0-9A-Fa-f][0-9A-Fa-f]) ;;
-            *) return 1 ;;
-        esac
-    done
-    return 0
-}
-
-_recipe_hex_decode() {
-    # $1 = space-separated hex-octet tokens. Mirrors
-    # lib/snmpaudit/backends/__init__.py's render_octets exactly (decision
-    # 58): ASCII text when every byte is printable (0x20-0x7e),
-    # colon-separated lowercase hex otherwise. Not exercised by anything
-    # this directory's own recipes walk today, no field they read is a
-    # binary OctetString, but kept so a value that ever is one renders the
-    # same way here as it does through lib.snmpaudit, rather than only
-    # agreeing by accident of what these six recipes happen to touch.
-    local text="$1" token dec printable=1 chars="" hexout=""
-    for token in $text; do
-        dec=$((16#$token))
-        if [[ "$dec" -lt 32 || "$dec" -ge 127 ]]; then
-            printable=0
-        fi
-    done
-    if [[ "$printable" -eq 1 ]]; then
-        for token in $text; do
-            chars="$chars$(printf '%b' "\\x$token")"
-        done
-        printf '%s' "$chars"
-    else
-        for token in $text; do
-            hexout="$hexout:$(printf '%s' "$token" | tr 'A-F' 'a-f')"
-        done
-        printf '%s' "${hexout#:}"
-    fi
-}
-
 _recipe_normalize_value() {
     # Turns one of net-snmp's -Oqnet value renderings into this
-    # repository's pinned form (decision 58), the same transform
-    # lib/snmpaudit/backends/subprocess_backend.py's own
-    # _normalise_cli_value applies: strip the quotes net-snmp puts around
-    # every OctetString, decoding the hex-octet fallback through
-    # _recipe_hex_decode; strip the leading dot net-snmp always prints in
-    # front of an OID-valued object (e.g. sysObjectID's value). Anything
-    # else (a raw enumerated INTEGER, a raw TimeTicks count, already pinned
-    # by -Oe/-Ot) passes through unchanged.
+    # repository's pinned form (decision 58): strip the quotes net-snmp
+    # puts around every OctetString; strip the leading dot net-snmp always
+    # prints in front of an OID-valued object (e.g. sysObjectID's value).
+    # Anything else (a raw enumerated INTEGER, a raw TimeTicks count,
+    # already pinned by -Oe/-Ot) passes through unchanged.
+    #
+    # No field any of these six recipes reads is a binary (non-printable)
+    # OctetString, so unlike lib/snmpaudit/backends/subprocess_backend.py's
+    # _normalise_cli_value, this has no hex-octet decode path: that
+    # decode's own pinned rendering (decision 58) is already covered by
+    # lib/snmpaudit's tests, and a copy here that no recipe ever exercises
+    # would be a second, untested place for the same rule to drift.
     local raw="$1" inner
     case "$raw" in
         '"'*'"')
             inner="${raw#\"}"
             inner="${inner%\"}"
-            if _recipe_is_hex_octets "$inner"; then
-                _recipe_hex_decode "$inner"
-            else
-                printf '%s' "$inner"
-            fi
+            printf '%s' "$inner"
             ;;
         .[0-9]*)
             printf '%s' "${raw#.}"
@@ -239,25 +200,41 @@ recipe_sensor_value() {
     # $1 = raw entSensorValue (integer, may be negative)
     # $2 = entSensorScale (1-17: yocto..yotta, units=9; CISCO-ENTITY-SENSOR-MIB,
     #      cited in reference/oids.csv's entSensorScale row)
-    # $3 = entSensorPrecision (integer >= 0)
+    # $3 = entSensorPrecision (integer, may be negative, e.g. the watts(6)
+    #      branch of 05-optics deriving milliwatts by passing precision - 3)
     #
     # Prints the exact decimal actual_value = raw x 10^scale_exponent x
     # 10^(-precision), where scale_exponent = (scale - 9) * 3 (yocto=1 ->
-    # -24, milli=8 -> -3, units=9 -> 0, yotta=17 -> 24). Computed as a
+    # -24, milli=8 -> -3, units=9 -> 0, yotta=17 -> 24). places =
+    # precision - exponent is the number of digits to shift the decimal
+    # point left; when it is negative the correct result is a
+    # multiplication (shift right, appending zeros), not zero (decision
+    # 74: clamping a negative places at zero silently drops that
+    # multiplication for every scale above units). Computed as a
     # decimal-point shift on the integer digits, never floating point, so
     # this and _recipe_lib.py's sensor_value always agree exactly.
     local raw="$1" scale="$2" precision="$3"
     local exponent=$(( (scale - 9) * 3 ))
     local places=$(( precision - exponent ))
-    if [[ "$places" -lt 0 ]]; then
-        places=0
-    fi
     local neg=0
     if [[ "$raw" -lt 0 ]]; then
         neg=1
         raw=$(( -raw ))
     fi
     local digits="$raw"
+    if [[ "$places" -lt 0 ]]; then
+        local zeros=$(( -places )) i=0
+        while [[ "$i" -lt "$zeros" ]]; do
+            digits="${digits}0"
+            i=$(( i + 1 ))
+        done
+        # Strip the leading zeros a zero raw value picks up from the
+        # append above (e.g. "0" + "000" = "0000"), keeping one digit.
+        while [[ "${#digits}" -gt 1 && "${digits:0:1}" == "0" ]]; do
+            digits="${digits#0}"
+        done
+        places=0
+    fi
     while [[ "${#digits}" -le "$places" ]]; do
         digits="0$digits"
     done

@@ -12,7 +12,7 @@ applies the entSensorValue/Scale/Precision arithmetic
 integer.
 
 Decision 27 is open: this platform's currently shipped sensor MIB,
-CISCO-ENTITY-SENSOR-MIB, has no decibel-milliwatt type at all -- its
+CISCO-ENTITY-SENSOR-MIB, has no decibel-milliwatt type at all: its
 entSensorType enumeration ends at specialEnum(13) and the string "dBm"
 appears nowhere in the module. This script never prints a dBm figure. A
 watts(6) reading is shown in this platform's own base unit (watts) and in
@@ -68,7 +68,7 @@ def main() -> None:
 
     type_rows = _recipe_lib.walk(backend, _TYPE_BASE)
     if not type_rows:
-        print("unsupported: agent does not implement CISCO-ENTITY-SENSOR-MIB's entSensorValueTable")
+        print("none found (no entSensorValueTable row returned by this agent)")
         print()
         print(_recipe_lib.simulated_notice())
         return
