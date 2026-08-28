@@ -17,16 +17,16 @@ switches on IOS-XE 17.x, from a RHEL workstation or jump box.
 
 ## SNMP, MIBs, and OIDs, in five minutes
 
-The rest of this section is the version that makes the lessons below make
-sense; [`docs/01`](docs/01-what-is-snmp.md) through
-[`docs/03`](docs/03-reading-oids-and-tables.md) work through all of it in
-full, cited to the RFCs that define it.
+Two roles talk over a shared schema, and every value that schema describes
+has a numeric name. [`docs/01`](docs/01-what-is-snmp.md) through
+[`docs/03`](docs/03-reading-oids-and-tables.md) cover all of it in full,
+cited to the RFCs that define it.
 
-**SNMP is a request/response protocol between three roles.** The **agent**
-runs on the device (the switch) and answers queries about itself. The
-**manager** is whatever asks: a command you type, or a script in this repo.
-The **MIB** is the schema both sides read the same way, telling them what a
-given value means. The agent listens on UDP port 161. A walk is not a
+**SNMP is a request/response protocol between two roles, reading the same
+schema.** The **agent** runs on the device (the switch) and answers queries
+about itself. The **manager** is whatever asks: a command you type, or a
+script in this repo. Both read the same **MIB**, the schema that tells them
+what a given value means. The agent listens on UDP port 161. A walk is not a
 distinct operation the protocol defines; it is a client-side loop of
 GetNextRequest (or GetBulkRequest, the same idea batched), reading back
 whatever OID and value comes next in the tree, until the agent signals
@@ -53,9 +53,8 @@ interface 10's at `1.3.6.1.2.1.2.2.1.2.10`. Those instances sort
 component-wise numerically, not as text, so `...1.2.9` sorts before
 `...1.2.10` even though the character `"1"` sorts before `"9"`, which is
 exactly the ordering a walk relies on to know when it has reached the end
-of a table. [`docs/03`](docs/03-reading-oids-and-tables.md) works a full
-worked example, decoding a MAC address into the six index arcs a table row
-actually stores it as.
+of a table. [`docs/03`](docs/03-reading-oids-and-tables.md) decodes a real
+MAC address into the six index arcs a table row actually stores it as.
 
 ## Where to start
 
