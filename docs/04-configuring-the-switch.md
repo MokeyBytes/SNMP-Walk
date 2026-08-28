@@ -6,13 +6,14 @@ SNMP: v2c restricted by an ACL, and v3 with authentication and encryption (authP
 also names three failure modes that are easy to hit in production and hard to diagnose
 from the symptom alone, because none of the three announces itself as an SNMP problem.
 
-Every Cisco claim below is cited to the IOS-XE 17.12 Catalyst 9300 Network Management
-Configuration Guide, "Configuring Simple Network Management Protocol":
+Every direct quotation from Cisco below is verbatim from the IOS-XE 17.12 Catalyst 9300
+Network Management Configuration Guide, "Configuring Simple Network Management Protocol":
 <https://www.cisco.com/c/en/us/td/docs/switches/lan/catalyst9300/software/release/17-12/configuration_guide/nmgmt/b_1712_nmgmt_9300_cg/configuring_simple_network_management_protocol.html>.
-Two items in this lesson could not be confirmed against that guide and are labelled
-**UNVERIFIED** rather than presented as settled; each label says what would settle it. A
-third item, the per-VLAN MAC-table technique, rests on a community thread rather than
-Cisco documentation and carries the same label for the same reason.
+Claims drawn from elsewhere say so where they appear. Three items in this lesson could not
+be confirmed against that guide and are labelled **UNVERIFIED** rather than presented as
+settled; each label says what would settle it. A fourth item, the per-VLAN MAC-table
+technique, rests on a community thread rather than Cisco documentation and carries the
+same label for the same reason.
 
 ## Enabling the agent at all
 
@@ -36,12 +37,10 @@ The default configuration, from the same guide:
 | SNMPv3 authentication | noAuthNoPriv, if no keyword is given |
 | SNMP notification type | All notifications, if no type is specified |
 
-Two consequences follow directly from that table. First, a bare `snmp-server community
-public` with no version keyword answers SNMPv1, which has no notion of GETBULK and no
-notion of a security model beyond the community string. Second, a v3 user created without
-an explicit security level defaults to noAuthNoPriv: no authentication, no encryption.
-That is very likely not what an auditor wants from an authPriv example. Both examples
-below say their version and security level explicitly rather than relying on the default.
+One consequence follows directly from that table: a v3 user created without an explicit
+security level defaults to noAuthNoPriv, no authentication and no encryption. That is very
+likely not what an auditor wants from an authPriv example. The examples below say their
+version and security level explicitly rather than relying on the default.
 
 ## Read-only SNMPv2c, restricted by an ACL
 
@@ -64,6 +63,13 @@ the community string in plain sight; an ACL is what stands between that capture 
 access. Cisco confirms the string is only half the story: "the community string
 definitions on the NMS must match at least one of the three community string definitions
 on the device," and the ACL is what confines which NMS gets to try.
+
+The exact CLI below is **UNVERIFIED against this platform's own configuration guide**. The
+guide names `snmp-server community` only as one of the commands that opens SNMP UDP ports;
+the harvested section does not show its syntax. What follows is the standard IOS-XE form
+for a community restricted by a standard ACL, generically correct across the product line.
+Confirm it against the SNMP configuration section of the guide for your running release,
+or against `show running-config` on a lab device, before relying on it.
 
 ```
 ip access-list standard SNMP-RO-HOSTS
@@ -145,6 +151,30 @@ The engine ID string itself:
 
 Cisco's own example: `snmp-server engineID local 1234` configures `123400000000000000000000`.
 
+### An unverified read-only view
+
+The group example below reads through a named view rather than the whole MIB, so define
+that view first. The configuration guide section harvested for this lesson does not
+include the `snmp-server view` command; that command lives in a different part of the
+guide that was not part of this harvest. The syntax below is the standard IOS-XE form used
+generically across the product line, and it is presented **UNVERIFIED against this
+platform's own guide**. Before relying on it, confirm the exact syntax and behaviour
+against the view-configuration section of the Catalyst 9300 Network Management
+Configuration Guide for your running release, or against `show running-config` on a lab
+device.
+
+```
+snmp-server view AUDIT-VIEW 1.3.6.1.2.1.1 included
+snmp-server view AUDIT-VIEW 1.3.6.1.2.1.2 included
+snmp-server view AUDIT-VIEW 1.3.6.1.2.1.31 included
+```
+
+Those three subtrees are `system` (sysDescr and friends), the `interfaces` group (which
+contains `ifTable`), and `ifMIB` (which contains `ifXTable`: `ifName`, `ifHCInOctets`, and
+the other high-capacity interface columns). That is the minimum a port audit needs to
+identify and count on an interface. The group example below references `AUDIT-VIEW` as its
+`read` view.
+
 ### Group and user syntax
 
 Exact syntax from the configuration guide:
@@ -176,8 +206,8 @@ When configuring a group, Cisco also advises against setting a notify view by ha
 > to the group associated with that user. Modifying the group's notify view affects all
 > users associated with that group.
 
-This repository does not configure trap receivers (out of scope by decision), so the read
-and write views are the only ones a polling-only group needs.
+This repository does not configure trap receivers (out of scope by decision), so a read
+view is the only one a polling-only group needs.
 
 ### Why the auth and priv choices above are SHA-1 and AES-128, specifically
 
@@ -211,28 +241,6 @@ this platform.** SHA-1 is the strongest authentication algorithm the switch's ow
 offers, so there is no stronger option being left on the table. AES-128 is the one privacy
 option that both a standards-conforming client and this switch derive the same way. Both
 choices above use exactly that pair.
-
-### An unverified read-only view
-
-The configuration guide section harvested for this lesson does not include the
-`snmp-server view` command; that command lives in a different part of the guide that was
-not part of this harvest. The syntax below is the standard IOS-XE form used generically
-across the product line, and it is presented **UNVERIFIED against this platform's own
-guide**. Before relying on it, confirm the exact syntax and behaviour against the "Opening
-or Closing SNMP UDP Ports" and view-configuration sections of the Catalyst 9300 Network
-Management Configuration Guide for your running release, or against `show running-config`
-on a lab device.
-
-```
-snmp-server view AUDIT-VIEW 1.3.6.1.2.1.1 included
-snmp-server view AUDIT-VIEW 1.3.6.1.2.1.2 included
-snmp-server view AUDIT-VIEW 1.3.6.1.2.1.31 included
-```
-
-Those three subtrees are `system` (sysDescr and friends), the base `ifTable`, and
-`ifXTable` (ifName, ifHCInOctets, and the other high-capacity interface columns). That is
-the minimum a port audit needs to identify and count on an interface. The group example
-above already references `AUDIT-VIEW` as its `read` view.
 
 ### `snmp ifmib ifindex persist`, unverified
 
@@ -330,10 +338,10 @@ from this repository against a real switch:
   > cache. Since the 100 file limitation has been removed the Flash MIB walk to retrieve
   > the files will take longer.
 
-  Skip that command and a Flash MIB walk against this platform either returns nothing
-  useful or is markedly slower than expected. Run `snmp mib flash cache` first, and
-  expect the walk itself to still take a while, since the file-count cap that used to
-  bound it no longer applies.
+  Two separate facts follow from that. First, `snmp mib flash cache` is mandatory: skip it
+  and a Flash MIB walk against this platform does not work at all. Second, even after
+  running it, expect the walk itself to take a while, because the 100-file cap that used to
+  bound each partition's listing has been removed and the walk now fetches every file.
 
 Cisco also names one specific object that exists in a published MIB but is not
 implemented on this product:
