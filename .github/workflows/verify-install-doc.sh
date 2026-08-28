@@ -11,12 +11,27 @@
 # Usage: verify-install-doc.sh REPO_ROOT
 #
 # Exits non-zero, naming every divergence, if any checked value in the
-# document does not match what this host actually reports.
+# document does not match what this host actually reports. Also exits
+# non-zero -- NO_MODE_EXIT_CODE, distinct from an ordinary mismatch's 1 --
+# when this host offers no mode to check at all (CONTEXT.md: "A check that
+# reports success having examined nothing is a failed check, not a
+# passing one"; this script used to exit 0 in exactly that case, until
+# S3, this slice's review round). tests/test_docs_install.sh is the one
+# other caller of this same implementation (P2): it treats
+# NO_MODE_EXIT_CODE as a stated skip for a non-RHEL developer machine,
+# and anything else nonzero as the genuine failure it is.
+#
+# VERIFY_INSTALL_RHEL_MAJOR, if set, overrides the RHEL major version
+# this script would otherwise read from /etc/os-release. Exists so
+# tests/test_docs_install.sh can exercise the "found a mode, but this
+# document's own extraction patterns matched nothing in it" failure path
+# deterministically, without a RHEL container to run inside.
 
 set -uo pipefail
 
 REPO_ROOT="${1:?usage: verify-install-doc.sh REPO_ROOT}"
 DOC="$REPO_ROOT/docs/09-installing-on-rhel.md"
+NO_MODE_EXIT_CODE=3
 
 FAILURES=0
 fail() { echo "verify-install-doc.sh: FAIL: $*" >&2; FAILURES=$((FAILURES + 1)); }
@@ -28,13 +43,31 @@ if [[ ! -f "$DOC" ]]; then
     exit 1
 fi
 
-# doc_row_cell PATTERN COLUMN: COLUMN (1-based, counting only the cells
-# between the leading and trailing pipe) of the first Markdown table row
-# in $DOC whose row matches PATTERN (an ERE), trimmed of surrounding
-# whitespace. Prints nothing if no row matches.
+# doc_row_cell PATTERN COLUMN [SCOPE_START [SCOPE_END]]: COLUMN (1-based,
+# counting only the cells between the leading and trailing pipe) of the
+# first Markdown table row matching PATTERN (an ERE), trimmed of
+# surrounding whitespace. Prints nothing if no row matches.
+#
+# $DOC carries two tables whose rows both start "| RHEL N |" (the
+# net-snmp table and the stock-python3/pip table just below it), so an
+# unscoped PATTERN would silently match whichever table happens to come
+# first -- this document's own version of the row-1-of-a-non-unique-match
+# bug tests/test_mibs.sh already guards against elsewhere. SCOPE_START and
+# SCOPE_END, when given, restrict the search to the lines between the
+# first match of each (both matched literally, not as a regex, so a
+# heading containing backticks or other ERE metacharacters is scoped
+# correctly); SCOPE_END defaults to end of file.
 doc_row_cell() {
-    local pattern="$1" column="$2" line
-    line="$(grep -E "$pattern" "$DOC" | head -1)"
+    local pattern="$1" column="$2" scope_start="${3:-}" scope_end="${4:-}" line
+    if [[ -n "$scope_start" ]]; then
+        line="$(awk -v start="$scope_start" -v end="$scope_end" '
+            index($0, start) { in_scope = 1 }
+            in_scope && end != "" && index($0, end) { exit }
+            in_scope { print }
+        ' "$DOC" | grep -E "$pattern" | head -1)"
+    else
+        line="$(grep -E "$pattern" "$DOC" | head -1)"
+    fi
     [[ -z "$line" ]] && return 0
     printf '%s' "$line" | awk -F'|' -v c="$column" '{
         n = 0
@@ -50,24 +83,30 @@ doc_row_cell() {
 
 # ---------------------------------------------------------------------------
 # Which RHEL release this container actually is, from the OS itself, not
-# from a build argument or an assumption baked into this script.
+# from a build argument or an assumption baked into this script -- unless
+# a caller overrides it (VERIFY_INSTALL_RHEL_MAJOR), which only
+# tests/test_docs_install.sh does, to reach the extraction-failure path
+# without a RHEL container.
 # ---------------------------------------------------------------------------
-RHEL_MAJOR=""
-if [[ -f /etc/os-release ]]; then
+RHEL_MAJOR="${VERIFY_INSTALL_RHEL_MAJOR:-}"
+if [[ -z "$RHEL_MAJOR" && -f /etc/os-release ]]; then
     # shellcheck source=/dev/null
     RHEL_MAJOR="$(. /etc/os-release && printf '%s' "${VERSION_ID%%.*}")"
 fi
 if [[ -z "$RHEL_MAJOR" ]]; then
-    note "could not determine the RHEL major version from /etc/os-release; nothing to verify"
-    exit 0
+    echo "verify-install-doc.sh: ran in mode: none -- could not determine a RHEL major version from /etc/os-release (absent, or no VERSION_ID); nothing to verify" >&2
+    exit "$NO_MODE_EXIT_CODE"
 fi
+echo "verify-install-doc.sh: ran in mode: RHEL $RHEL_MAJOR"
 ok "running on RHEL $RHEL_MAJOR (from /etc/os-release)"
 ROW_PATTERN="^\\| *RHEL ${RHEL_MAJOR} *\\|"
 
 # ---------------------------------------------------------------------------
 # 1. net-snmp version per release (docs/09's own table, lines ~33-37).
+#    Scoped to this table's own heading, through the next one -- see
+#    doc_row_cell's own comment for why an unscoped lookup here is wrong.
 # ---------------------------------------------------------------------------
-doc_netsnmp="$(doc_row_cell "$ROW_PATTERN" 2)"
+doc_netsnmp="$(doc_row_cell "$ROW_PATTERN" 2 "## The net-snmp command-line tools" "## Python")"
 if ! command -v snmpget >/dev/null 2>&1; then
     fail "snmpget is not on PATH; cannot verify docs/09's net-snmp version claim for RHEL $RHEL_MAJOR"
 elif [[ -z "$doc_netsnmp" ]]; then
@@ -110,36 +149,13 @@ else
         STOCK_PIP_PRESENT="absent"
     fi
 fi
-# The net-snmp table and this python/pip table both start their "RHEL N"
-# rows identically, so a plain doc_row_cell call would match the earlier
-# net-snmp table's row instead. Scoped past this table's own heading
-# first, so the row picked up here is genuinely this table's.
-python_table_line="$(awk '/Stock `python3`/,0' "$DOC" | grep -E "$ROW_PATTERN" | head -1)"
-if [[ -n "$python_table_line" ]]; then
-    doc_stock_python="$(printf '%s' "$python_table_line" | awk -F'|' '{
-        n = 0
-        for (i = 1; i <= NF; i++) {
-            cell = $i
-            gsub(/^[ \t]+|[ \t]+$/, "", cell)
-            if (cell == "" && (i == 1 || i == NF)) continue
-            n++
-            if (n == 2) { print cell; exit }
-        }
-    }')"
-    doc_stock_pip="$(printf '%s' "$python_table_line" | awk -F'|' '{
-        n = 0
-        for (i = 1; i <= NF; i++) {
-            cell = $i
-            gsub(/^[ \t]+|[ \t]+$/, "", cell)
-            if (cell == "" && (i == 1 || i == NF)) continue
-            n++
-            if (n == 3) { print cell; exit }
-        }
-    }')"
-else
-    doc_stock_python=""
-    doc_stock_pip=""
-fi
+# The net-snmp table above and this python/pip table both start their
+# "RHEL N" rows identically -- see doc_row_cell's own comment -- so this
+# lookup is scoped past this table's own heading too.
+# shellcheck disable=SC2016  # single-quoted on purpose: a literal scope marker, not an expansion
+doc_stock_python="$(doc_row_cell "$ROW_PATTERN" 2 'Stock `python3`')"
+# shellcheck disable=SC2016
+doc_stock_pip="$(doc_row_cell "$ROW_PATTERN" 3 'Stock `python3`')"
 
 if [[ -z "$doc_stock_python" ]]; then
     fail "docs/09 has no stock-python3/pip table row for RHEL $RHEL_MAJOR to check"
