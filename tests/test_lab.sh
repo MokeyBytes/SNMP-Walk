@@ -12,6 +12,21 @@
 #
 # Requires net-snmp's snmpget/snmpbulkwalk and python3 on PATH. Cleans up
 # the lab on any exit path, including a failed assertion.
+#
+# Requires bash 4 or newer: the assertions below use associative arrays
+# and mapfile, neither of which bash 3.2 has. RHEL, the primary target,
+# ships bash 4 or 5 by default, so this is stated rather than avoided
+# (decision 48). The guard just below this comment is the only part of
+# this file written to also parse under bash 3.2, so it can report that
+# plainly instead of the shell dying on a syntax it doesn't know.
+
+if [ -z "${BASH_VERSINFO:-}" ] || [ "${BASH_VERSINFO[0]}" -lt 4 ]; then
+    echo "test_lab.sh requires bash 4 or newer (it uses associative arrays and mapfile)." >&2
+    echo "This shell is ${BASH_VERSION:-not bash}." >&2
+    echo "Run it under bash 4+ instead, for example RHEL's default /bin/bash, or any" >&2
+    echo "bash 4+ binary already on this machine: /path/to/bash4+ $0" >&2
+    exit 1
+fi
 
 set -uo pipefail
 

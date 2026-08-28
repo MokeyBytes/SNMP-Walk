@@ -4,7 +4,11 @@
 # pinned explicitly here so that failure mode cannot happen from this
 # file. See docs/08-the-offline-lab.md and decision 31.
 #
-# Versions confirmed working on Python 3.12 and 3.14 (this effort, 2026-08-28).
+# Versions confirmed working on Python 3.12 and 3.14 (this effort, 2026-08-28). That
+# covers `snmpsim-command-responder`, which is what runs the lab. It does not cover
+# `snmpsim-record-commands`, the fixture recorder. On 3.14 and separately on 3.11, it
+# fails before producing a usable recording, for two different reasons. See
+# docs/08-the-offline-lab.md.
 snmpsim==1.2.2
 pysnmp==7.1.29
 pysmi==2.0.0

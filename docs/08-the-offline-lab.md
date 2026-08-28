@@ -121,6 +121,22 @@ nothing behind it worth protecting. It would not be a fine choice against a real
 where it means read access to actual production configuration and state. See
 `docs/04-configuring-the-switch.md` for what to configure instead.
 
+### Running the test
+
+`tests/test_lab.sh` starts the lab, walks it with net-snmp, checks the fixture's
+cross-references (every PoE port resolves to a real physical entity, every bridge port to
+a real interface, and so on), and stops it again:
+
+```
+tests/test_lab.sh
+```
+
+It needs bash 4 or newer, for the associative arrays and `mapfile` the assertions use.
+RHEL, this repository's primary target, ships bash 4 or 5 by default. The macOS system
+`/bin/bash` is 3.2 and doesn't have either, so on macOS run the script under a newer bash
+instead. It checks its own bash version first and exits with a plain message if the shell
+running it is too old, rather than dying partway through on a syntax error.
+
 ### Why the community is `public` when the fixture file isn't named that
 
 `snmpsim-command-responder` derives the SNMPv1/v2c community name from a data file's own
@@ -146,20 +162,54 @@ Versions confirmed working for this lab: `snmpsim==1.2.2`, `pysnmp==7.1.29`,
 
 If you have a Catalyst 9300 you're allowed to poll, you don't have to take this
 repository's word for what it returns. The `snmpsim` package that runs the lab also ships
-a recorder that walks a real device and writes a `.snmprec` file the same shape as
-`lab/data/c9300-stack.snmprec`:
+a recorder, `snmpsim-record-commands`, meant to walk a real device and write a `.snmprec`
+file the same shape as `lab/data/c9300-stack.snmprec`. It's the right tool for that job,
+and its flags below are correct:
 
 ```
 lab/.venv/bin/snmpsim-record-commands \
     --agent-udpv4-endpoint=<switch-ip>:161 \
     --community=<your-read-only-community> \
+    --start-object=<MIB::Object-or-OID> \
+    --stop-object=<MIB::Object-or-OID> \
     --output-file=./my-switch.snmprec
 ```
 
-Point `lab/lab.sh` (or `snmpsim-command-responder` directly) at a data directory
-containing that file instead of the shipped fixture, and every script in this repository
-runs against your own switch's actual data instead of the simulated stack. Two things
-worth knowing before you do:
+**It doesn't run on either Python interpreter available to test it against on this
+machine.** The pinned `snmpsim==1.2.2` / `pysnmp==7.1.29` pairing that serves the lab
+works fine; the recorder is a different code path in the same package, and it fails on
+both:
+
+- **Python 3.14** dies before sending a single request:
+  ```
+  RuntimeError: There is no current event loop in thread 'MainThread'.
+  ```
+  `pysnmp`'s asyncio transport calls `asyncio.get_event_loop()` from a thread with no
+  running loop, which 3.14 no longer creates implicitly.
+- **Python 3.11** gets further. It sends the request and dies on the first response
+  instead:
+  ```
+  ValueError: too many values to unpack (expected 2)
+  ```
+  raised inside `snmpsim`'s own `cmd2rec.py`. `snmpsim` 1.2.2 expects the two-item
+  var-bind shape older `pysnmp` releases returned; `pysnmp` 7.1.29 doesn't return it that
+  way, and the recorder's response handler breaks on the first packet back.
+
+Both were reproduced directly, not inferred: a throwaway virtualenv per interpreter, the
+exact versions pinned in `lab/requirements.txt` installed into each, run against this lab
+as the target agent. Python 3.12 and 3.13 weren't tested; neither is installed on the
+machine this was checked on, and this repository reports a missing interpreter rather than
+installing one (decision 50). If you have 3.12 or 3.13, it may be worth trying there, but
+nothing here confirms it works.
+
+**The responder that actually runs the lab is unaffected.** `snmpsim-command-responder` is
+what every test in this repository exercises, and it works, on Python 3.14, every time
+`lab/lab.sh up` runs. The crash above is scoped to `snmpsim-record-commands` alone.
+
+If you get a working recording some other way, point `lab/lab.sh` (or
+`snmpsim-command-responder` directly) at a data directory containing that file instead of
+the shipped fixture, and every script in this repository runs against your own switch's
+actual data instead of the simulated stack. Two things worth knowing before you do:
 
 - The recorder walks the whole MIB tree it's given, which can take a while and put real
   load on the switch's control plane. There's no positional OID argument for narrowing
