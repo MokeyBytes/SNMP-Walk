@@ -31,11 +31,14 @@ of whether the rest of a change is otherwise correct.
 make check
 ```
 
-runs, in order: the OID citation checker, the relative-link checker, `lint` (shellcheck
-across every tracked `.sh` file, ruff across every tracked `.py` file), then `test`
-(every suite in `tests/`). `.github/workflows/ci.yml` runs the same sequence inside RHEL
-9 and RHEL 10 containers; there is one gate, not a local one and a separate CI one that
-can drift apart.
+runs, in order: the OID citation checker, the relative-link checker, the reference-table
+structural checker (`tests/check_reference_tables.py`: both `reference/oids.csv` and
+`reference/enums.csv` parse with a real CSV reader, every row's field count matches the
+header, and `confidence`, `table_root`, `numeric_oid`, and `source_url` hold values in
+the shape those columns actually take), `lint` (shellcheck across every tracked `.sh`
+file, ruff across every tracked `.py` file), then `test` (every suite in `tests/`).
+`.github/workflows/ci.yml` runs the same sequence inside RHEL 9 and RHEL 10 containers;
+there is one gate, not a local one and a separate CI one that can drift apart.
 
 `make lab-up` / `make lab-down` start and stop the offline lab directly
 (`docs/08-the-offline-lab.md`), if you want to poke at it by hand between test runs

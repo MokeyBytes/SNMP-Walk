@@ -95,11 +95,12 @@ lint:
 	fi; \
 	xargs -0 ruff check <"$$py_list"
 
-# The full gate: the two structural checkers, lint, then every test
+# The full gate: the three structural checkers, lint, then every test
 # suite. This is what .github/workflows/ci.yml runs, and what to run
 # locally before opening a change (CONTRIBUTING.md).
 check:
 	python3 tests/check_oid_citations.py .
 	python3 tests/check_links.py .
+	python3 tests/check_reference_tables.py .
 	$(MAKE) lint
 	$(MAKE) test
