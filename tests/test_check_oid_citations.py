@@ -804,6 +804,45 @@ class BaselineBehaviourTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
+class RealCitationTableSysObjectIdTests(unittest.TestCase):
+    """Round 4's regression case, checked against the real reference/oids.csv
+    rather than a throwaway fixture: sysObjectID values are themselves OIDs,
+    so an .snmprec-style fixture line that prints a real Catalyst 9300
+    sysObjectID value must pass the checker. This is exactly the case that
+    failed and is the reason this round exists: the checker correctly
+    refused a fixture holding one of these values before the product
+    identifiers were added to the citation table."""
+
+    def setUp(self):
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.tmp_path = Path(self._tmpdir.name)
+
+    def tearDown(self):
+        self._tmpdir.cleanup()
+
+    def _make_repo_with_real_oids_csv(self, extra_files):
+        real_oids_csv = (REPO_ROOT / "reference" / "oids.csv").read_text(
+            encoding="utf-8"
+        )
+        _write(self.tmp_path / "reference" / "oids.csv", real_oids_csv)
+        _write(self.tmp_path / "reference" / "oid-exceptions.txt", "")
+        for rel_path, content in extra_files.items():
+            _write(self.tmp_path / rel_path, content)
+
+    def test_c9300_fixed_stack_sysobjectid_value_in_snmprec_fixture_passes(self):
+        content = (
+            "1.3.6.1.2.1.1.1.0|4|Cisco IOS Software, C9300 Software\n"
+            "1.3.6.1.2.1.1.2.0|6|1.3.6.1.4.1.9.1.2494\n"
+        )
+        self._make_repo_with_real_oids_csv(
+            {"lab/data/c9300-stack.snmprec": content}
+        )
+
+        result = _run_checker(self.tmp_path)
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
 class CrossTableConsistencyTests(unittest.TestCase):
     """enums.csv and oids.csv must key on the same (mib_module,
     object_name) pairs, and every enum row must carry its own citation.
