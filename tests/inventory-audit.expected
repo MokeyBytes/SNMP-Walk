@@ -1,0 +1,70 @@
+Inventory audit (simulated lab data; see docs/08-the-offline-lab.md)
+Agent: <host>:<port>
+
+Physical containment tree (entPhysicalContainedIn), each entity's class, model, serial and revision:
+
+1 stack "Stack" model=- serial=- hw-rev=-
+  1000 chassis "Switch 1" model=C9300-48P serial=FCW2140L0GH hw-rev=- role=active stack#=1 priority=15 state=ready mac=00:1a:6d:aa:bb:00
+    1001 module "Switch 1 Fixed Module 1" model=C9300-48P serial=- hw-rev=A0 module-status=ok
+      1101 port "Gi1/0/1" model=- serial=- hw-rev=- ifIndex=1
+      1102 port "Gi1/0/2" model=- serial=- hw-rev=- ifIndex=2
+      1103 port "Gi1/0/3" model=- serial=- hw-rev=- ifIndex=3
+      1104 port "Gi1/0/4" model=- serial=- hw-rev=- ifIndex=4
+      1105 port "Gi1/0/5" model=- serial=- hw-rev=- ifIndex=5
+      1106 port "Gi1/0/6" model=- serial=- hw-rev=- ifIndex=6
+      1107 port "Gi1/0/7" model=- serial=- hw-rev=- ifIndex=7
+      1108 port "Gi1/0/8" model=- serial=- hw-rev=- ifIndex=8
+      1109 port "Te1/1/1" model=- serial=- hw-rev=- ifIndex=17
+        11091 module "Te1/1/1 SFP+ Module" model=SFP-10G-SR serial=AVA21400101 hw-rev=-
+          110911 sensor "Te1/1/1 rx power" model=- serial=- hw-rev=- reading=0.40mW type=watts status=ok
+          110912 sensor "Te1/1/1 tx power" model=- serial=- hw-rev=- reading=0.63mW type=watts status=ok
+          110913 sensor "Te1/1/1 voltage" model=- serial=- hw-rev=- reading=3.30V type=voltsDC status=ok
+          110914 sensor "Te1/1/1 bias current" model=- serial=- hw-rev=- reading=0.03000A type=amperes status=ok
+          110915 sensor "Te1/1/1 temperature" model=- serial=- hw-rev=- reading=34.5C type=celsius status=ok
+      1110 port "Te1/1/2" model=- serial=- hw-rev=- ifIndex=18
+    1005 container "Switch 1 Power Supply Bay A" model=- serial=- hw-rev=-
+      1010 powerSupply "Switch 1 Power Supply A" model=PWR-C1-715WAC serial=LIT21400001 hw-rev=- power=on
+    1006 container "Switch 1 Fan Bay" model=- serial=- hw-rev=-
+      1020 fan "Switch 1 Fan Tray" model=C9300-FAN-T2 serial=- hw-rev=- fan-status=unsupported
+    10001 sensor "Switch 1 Chassis Temp Sensor" model=- serial=- hw-rev=- reading=42C type=celsius status=ok
+  2000 chassis "Switch 2" model=C9300-48P serial=FCW2140L0GJ hw-rev=- role=standby stack#=2 priority=14 state=ready mac=00:1a:6d:aa:cc:00
+    2001 module "Switch 2 Fixed Module 1" model=C9300-48P serial=- hw-rev=A0 module-status=ok
+      2101 port "Gi2/0/1" model=- serial=- hw-rev=- ifIndex=9
+      2102 port "Gi2/0/2" model=- serial=- hw-rev=- ifIndex=10
+      2103 port "Gi2/0/3" model=- serial=- hw-rev=- ifIndex=11
+      2104 port "Gi2/0/4" model=- serial=- hw-rev=- ifIndex=12
+      2105 port "Gi2/0/5" model=- serial=- hw-rev=- ifIndex=13
+      2106 port "Gi2/0/6" model=- serial=- hw-rev=- ifIndex=14
+      2107 port "Gi2/0/7" model=- serial=- hw-rev=- ifIndex=15
+      2108 port "Gi2/0/8" model=- serial=- hw-rev=- ifIndex=16
+      2109 port "Te2/1/1" model=- serial=- hw-rev=- ifIndex=19
+        21091 module "Te2/1/1 SFP+ Module" model=SFP-10G-SR serial=AVA21400201 hw-rev=-
+          210911 sensor "Te2/1/1 rx power" model=- serial=- hw-rev=- reading=0.35mW type=watts status=ok
+          210912 sensor "Te2/1/1 tx power" model=- serial=- hw-rev=- reading=0.60mW type=watts status=ok
+          210913 sensor "Te2/1/1 voltage" model=- serial=- hw-rev=- reading=3.29V type=voltsDC status=ok
+          210914 sensor "Te2/1/1 bias current" model=- serial=- hw-rev=- reading=0.02950A type=amperes status=ok
+          210915 sensor "Te2/1/1 temperature" model=- serial=- hw-rev=- reading=36.1C type=celsius status=ok
+      2110 port "Te2/1/2" model=- serial=- hw-rev=- ifIndex=20
+    2005 container "Switch 2 Power Supply Bay A" model=- serial=- hw-rev=-
+      2010 powerSupply "Switch 2 Power Supply A" model=PWR-C1-715WAC serial=LIT21400002 hw-rev=- power=on
+    2006 container "Switch 2 Fan Bay" model=- serial=- hw-rev=-
+      2020 fan "Switch 2 Fan Tray" model=C9300-FAN-T2 serial=- hw-rev=- fan-status=unsupported
+    20001 sensor "Switch 2 Chassis Temp Sensor" model=- serial=- hw-rev=- reading=44C type=celsius status=ok
+
+Notes:
+- entPhysicalIndex and ifIndex are not stable across a reboot or an OIR
+  (Cisco documents both as unstable); entPhysicalSerialNum is the stable
+  key for comparing two runs of this audit.
+- CISCO-STACKWISE-MIB's cswSwitchRole enum text is CatOS-era wording
+  (master/member/notMember/standby). This report maps master -> active and
+  leaves the other three as printed, matching the active/standby/member
+  vocabulary modern IOS-XE's own CLI uses.
+- This platform's CISCO-ENTITY-SENSOR-MIB type enumeration ends at
+  specialEnum(13); it defines no decibel-milliwatt (dBm) type. The optical
+  readings above are the agent's own linear milliwatt values; converting
+  to dBm (10 x log10(mW)) is the reader's own arithmetic, not this
+  script's.
+- "unsupported" is a probe result, not a guess: fan-status=unsupported
+  above is CISCO-ENTITY-FRU-CONTROL-MIB's own fan-tray table, probed with
+  a targeted GET per fan entity and genuinely absent on this agent, even
+  though the same MIB's power-supply table (power=on, above) is present.
