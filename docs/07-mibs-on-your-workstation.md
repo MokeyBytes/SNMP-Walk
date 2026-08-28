@@ -160,7 +160,7 @@ under `/usr/share/snmp/mibs`, covering `IF-MIB`, `SNMPv2-MIB`, and the rest of t
 IETF-standard set most walks need. Check what's already there before fetching
 anything, with `ls /usr/share/snmp/mibs`. When a module genuinely isn't shipped, its
 source is the RFC that defines it, plain text, no login required, at
-`https://www.rfc-editor.org/rfc/rfcNNNN.txt`.
+`https://www.rfc-editor.org/rfc/rfc<NNNN>.txt`.
 
 Cisco's own MIB lookup tools are behind a login now. The SNMP Object Navigator and
 MIB Locator, the tools most older tutorials point at, both sit behind Cisco.com SSO.
