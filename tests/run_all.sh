@@ -119,6 +119,7 @@ run_shell_suite "test_run_all.sh"     "$SCRIPT_DIR/test_run_all.sh"
 run_python_suite "test_check_oid_citations.py" "tests.test_check_oid_citations"
 run_python_suite "test_check_links.py"         "tests.test_check_links"
 run_python_suite "test_check_reference_tables.py" "tests.test_check_reference_tables"
+run_python_suite "test_checks_refuse_empty_input.py" "tests.test_checks_refuse_empty_input"
 run_python_suite "test_scan_scope.py"          "tests.test_scan_scope"
 # check_external_urls.py itself makes real network calls and is never
 # wired into make check (decision 85); its own test suite is hermetic --

@@ -28,6 +28,12 @@ scratch directory can quote a broken link as evidence without failing the
 build. Otherwise every ``*.md`` file under ROOT is scanned, skipping only
 ``.git/``.
 
+Finding no markdown file at all is a failure, not a silent pass: a check
+that reports success having examined nothing has failed
+(CONTEXT.md's definition of "check", decision 96), the same rule
+tests/check_reference_tables.py and tests/check_external_urls.py already
+enforce for their own empty-result case.
+
 Usage:
     check_links.py [ROOT]
 
@@ -153,6 +159,15 @@ def exists_case_sensitive(path: Path, root: Path) -> bool:
 
 def check(root: Path) -> int:
     mode_description, files = iter_markdown_files(root)
+
+    if not files:
+        print(
+            "link check FAILED: no markdown file(s) found "
+            f"under {root} ({mode_description}); an empty result must never "
+            "pass as a clean run",
+            file=sys.stderr,
+        )
+        return 1
 
     total_links_checked = 0
     total_broken = 0

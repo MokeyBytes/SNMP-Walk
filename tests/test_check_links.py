@@ -267,6 +267,25 @@ class UnreadableAncestorTests(unittest.TestCase):
             self.assertIn("locked", result.stdout + result.stderr)
 
 
+class ExaminesNothingFailsTests(unittest.TestCase):
+    """A check that reports success having examined nothing has failed,
+    not passed (CONTEXT.md's definition of "check", decision 96). Its
+    siblings, tests/check_reference_tables.py and
+    tests/check_external_urls.py, already refuse an empty result this
+    way; this checker must too."""
+
+    def test_no_markdown_files_fails_rather_than_passing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write(root / "notes.txt", "no markdown here\n")
+            result = _run_checker(root)
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn(
+                "no markdown file(s) found",
+                result.stdout + result.stderr,
+            )
+
+
 class RealRepositoryTests(unittest.TestCase):
     """The checker run against this actual, real repository: every relative
     link in every tracked markdown file must resolve. This is the same
