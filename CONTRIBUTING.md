@@ -20,9 +20,10 @@ of whether the rest of a change is otherwise correct.
 3. `shellcheck` and `ruff` aren't `dnf`-installable on RHEL's default repositories.
    `ruff` has a prebuilt `pip` wheel (`.venv/bin/pip install ruff`, or install it
    alongside your own tooling); `shellcheck` ships a static binary release at
-   <https://github.com/koalaman/shellcheck/releases>, or install it via your platform's
-   own package manager (`brew install shellcheck` on macOS, `apt install shellcheck` on
-   Debian/Ubuntu).
+   <https://github.com/koalaman/shellcheck/releases/tag/v0.11.0>, the same pinned
+   version `.github/workflows/ci-entrypoint.sh` installs, or install it via your
+   platform's own package manager (`brew install shellcheck` on macOS,
+   `apt install shellcheck` on Debian/Ubuntu).
 
 ## Running the checks
 

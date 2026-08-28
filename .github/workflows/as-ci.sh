@@ -1,9 +1,16 @@
 #!/usr/bin/env bash
-# The part of ci-entrypoint.sh that runs as the unprivileged "ci" user:
-# everything from here down needs no root, and lab/lab.sh's own responder
-# refuses to run as root at all (see ci-entrypoint.sh for why).
+# The part of ci-entrypoint.sh that runs as the unprivileged "ci" user,
+# against the scratch copy of the checkout ci-entrypoint.sh made it the
+# owner of (decision 82: /repo itself, the reader's own bind mount, is
+# never chowned or written to). Everything from here down needs no root,
+# and lab/lab.sh's own responder refuses to run as root at all (see
+# ci-entrypoint.sh for why).
+#
+# Usage: as-ci.sh WORK_DIR
 
 set -euo pipefail
+
+WORK_DIR="${1:?usage: as-ci.sh WORK_DIR}"
 
 # lab/lab.sh builds its own venv with plain "python3", which on RHEL 8
 # and 9 is too old (or absent) for pysnmp/snmpsim. See
@@ -19,13 +26,13 @@ echo "=== installing ruff (no RHEL package for it either; pip has a prebuilt whe
 python3.12 -m pip install --quiet --user ruff
 
 echo "=== a venv for the toolkit requirements, gitignored so the checkers skip it ==="
-cd /repo
-git config --global --add safe.directory /repo
+cd "$WORK_DIR"
+git config --global --add safe.directory "$WORK_DIR"
 python3.12 -m venv .venv
 .venv/bin/pip install --quiet --upgrade pip
 .venv/bin/pip install --quiet -r requirements.txt
 
-export PATH="/repo/.venv/bin:$HOME/.local/bin:$PATH"
+export PATH="$WORK_DIR/.venv/bin:$HOME/.local/bin:$PATH"
 
 echo "=== tool versions actually in effect ==="
 python3 --version
