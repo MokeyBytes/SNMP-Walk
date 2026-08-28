@@ -47,10 +47,8 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from _arg_check import check_arg_order
-
+from lib.snmpaudit.argcheck import check_arg_order
 from lib.snmpaudit.credentials import load_credentials
 
 # ---------------------------------------------------------------------------

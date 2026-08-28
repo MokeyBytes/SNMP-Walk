@@ -33,12 +33,9 @@ REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from _lib import check_arg_order
+from _lib import build_backend
 
 from lib.snmpaudit.backends import Row
-from lib.snmpaudit.backends.pysnmp_backend import PysnmpBackend
-from lib.snmpaudit.backends.subprocess_backend import SubprocessBackend
-from lib.snmpaudit.credentials import load_credentials
 from lib.snmpaudit.mib_support import Support, probe
 
 OID_IF_DESCR = "1.3.6.1.2.1.2.2.1.2"
@@ -58,15 +55,6 @@ def column(rows: list[Row], base_oid: str) -> dict[str, str]:
     return {row.oid[len(prefix) :]: row.value for row in rows if row.oid.startswith(prefix)}
 
 
-def build_backend(args: argparse.Namespace):
-    creds = load_credentials(args.credentials_file)
-    host, _, port_text = args.agent.rpartition(":")
-    port = int(port_text)
-    if args.backend == "pysnmp":
-        return PysnmpBackend(host, port, creds)
-    return SubprocessBackend(host, port, creds)
-
-
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("credentials_file", metavar="CREDENTIALS_FILE")
@@ -74,9 +62,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--backend", choices=("subprocess", "pysnmp"), default="subprocess")
     args = parser.parse_args(argv)
 
-    check_arg_order(args.credentials_file, args.agent, "03-vlan-membership.py")
-
-    backend = build_backend(args)
+    backend = build_backend(args, "03-vlan-membership.py")
 
     descr = column(backend.walk(OID_IF_DESCR), OID_IF_DESCR)
     vlan_type = column(backend.walk(OID_VM_VLAN_TYPE), OID_VM_VLAN_TYPE)

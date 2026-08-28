@@ -33,7 +33,7 @@ if [[ $# -lt 2 ]]; then
 fi
 CREDENTIALS_FILE="$1"
 AGENT="$2"
-if ! uc_check_arg_order "$CREDENTIALS_FILE" "$AGENT" "$(basename "$0")"; then
+if ! snmp_check_arg_order "$CREDENTIALS_FILE" "$AGENT" "$(basename "$0")"; then
     exit 2
 fi
 

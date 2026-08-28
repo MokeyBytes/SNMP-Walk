@@ -34,7 +34,6 @@ from __future__ import annotations
 
 import argparse
 import csv
-import re
 import sys
 from decimal import Decimal
 from pathlib import Path
@@ -42,30 +41,13 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
+from lib.snmpaudit.argcheck import check_arg_order
 from lib.snmpaudit.backends import Row, WalkError
 from lib.snmpaudit.backends.subprocess_backend import SubprocessBackend
 from lib.snmpaudit.credentials import CredentialsError, load_credentials
 
 _OIDS_CSV = REPO_ROOT / "reference" / "oids.csv"
 _ENUMS_CSV = REPO_ROOT / "reference" / "enums.csv"
-
-# The repository's one calling convention (decision 80): CREDENTIALS_FILE
-# AGENT. A copy of scripts/_arg_check.py's identical rule, kept separate
-# because nothing under use-cases/ imports across into scripts/.
-_AGENT_RE = re.compile(r"^[^\s/]+:[0-9]+$")
-
-
-def _check_arg_order(credentials_file: str, agent: str, prog: str) -> None:
-    if _AGENT_RE.match(credentials_file):
-        raise SystemExit(
-            f"{prog}: CREDENTIALS_FILE argument {credentials_file!r} looks like AGENT (host:port).\n"
-            f"{prog}: arguments are transposed. Usage: {prog} CREDENTIALS_FILE AGENT"
-        )
-    if not _AGENT_RE.match(agent) and Path(agent).is_file():
-        raise SystemExit(
-            f"{prog}: AGENT argument {agent!r} names an existing file.\n"
-            f"{prog}: arguments are transposed. Usage: {prog} CREDENTIALS_FILE AGENT"
-        )
 
 
 def parse_args(description: str) -> argparse.Namespace:
@@ -87,7 +69,7 @@ def parse_args(description: str) -> argparse.Namespace:
 
 
 def connect(args: argparse.Namespace):
-    _check_arg_order(args.credentials, args.agent, Path(sys.argv[0]).name)
+    check_arg_order(args.credentials, args.agent, Path(sys.argv[0]).name)
     host, sep, port_text = args.agent.rpartition(":")
     if not sep:
         raise SystemExit(f"AGENT must be host:port, got {args.agent!r}")

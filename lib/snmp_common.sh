@@ -4,7 +4,7 @@
 # Source it, don't execute it:
 #   . lib/snmp_common.sh
 #
-# It gives a script four things, all of them demonstrated against the
+# It gives a script six things, all of them demonstrated against the
 # offline lab in tests/test_lib_bash.sh, and taught in
 # docs/05-walking-with-net-snmp.md:
 #
@@ -23,6 +23,8 @@
 #      and a script written once against that one produce identical
 #      values from the same agent
 #        snmp_walk AGENT BASE_OID
+#   6. The repository's one calling-convention check (decision 80, 91)
+#        snmp_check_arg_order CREDENTIALS_FILE AGENT PROG
 #
 # Deliberately does not set shell options (set -e, set -u, ...): a sourced
 # library changing its caller's shell options out from under it is a worse
@@ -840,5 +842,54 @@ snmp_walk() {
         printf '%s\t%s\n' "$oid_token" "$value"
         last_oid="$oid_token"
     done
+    return 0
+}
+
+# ---------------------------------------------------------------------------
+# Calling-convention argument checking
+# ---------------------------------------------------------------------------
+
+# snmp_check_arg_order CREDENTIALS_FILE AGENT PROG: this repository's one
+# calling convention (decision 80) is CREDENTIALS_FILE AGENT, AGENT fused as
+# host:port. Prints nothing and returns 0 when the two arguments are shaped
+# that way. Otherwise prints one message on stderr naming what was actually
+# wrong and returns 1: CREDENTIALS_FILE shaped like AGENT (host:port, no
+# path separator) is the classic transposition, the two arguments passed in
+# the old, now-dead order.
+#
+# One home for this rule (decision 91). It used to be three near-identical
+# shell copies -- scripts/_arg_check.sh, use-cases/interfaces/_lib.sh,
+# use-cases/system/_recipe_lib.sh -- and they had already drifted by the
+# commit that created them: the same transposed input returned exit 1 from
+# one caller and exit 2 from the other two. Every caller below now treats
+# this function's failure the same way, `exit 2`, the conventional value
+# for a usage error and what most callers already used;
+# lib/snmpaudit/argcheck.py carries the Python half of the identical rule,
+# and tests/test_port_audit.sh drives every entry point in the repository
+# with the same transposed vector to prove the two languages agree.
+#
+# This is a shape check, not a guarantee: it does not open CREDENTIALS_FILE
+# or resolve AGENT's host. It also does not flag an AGENT that merely
+# shares a name with a file in the working directory. An earlier version of
+# this rule did, on the theory that an AGENT which is not host:port-shaped
+# and names an existing file must be a transposed CREDENTIALS_FILE; that
+# produced false positives with no true positive the rule above does not
+# already catch on its own, because a bare hostname is a legal AGENT
+# (net-snmp defaults to port 161), and every other transposition already
+# looks like AGENT in the CREDENTIALS_FILE slot, which the check above
+# catches directly.
+_SNMP_AGENT_RE='^[^[:space:]/]+:[0-9]+$'
+
+snmp_check_arg_order() {
+    # $2 (AGENT) is part of this function's signature for symmetry with
+    # its Python counterpart and its own doc comment above, but is not
+    # itself inspected: see that comment for why a second rule that did
+    # inspect it was removed.
+    local creds="$1" prog="$3"
+    if [[ "$creds" =~ $_SNMP_AGENT_RE ]]; then
+        echo "$prog: CREDENTIALS_FILE argument '$creds' looks like AGENT (host:port)." >&2
+        echo "$prog: arguments are transposed. Usage: $prog CREDENTIALS_FILE AGENT" >&2
+        return 1
+    fi
     return 0
 }

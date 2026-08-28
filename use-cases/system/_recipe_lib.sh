@@ -58,30 +58,11 @@ USAGE
     exit 2
 }
 
-# _recipe_check_arg_order CREDENTIALS_FILE AGENT PROG: this repository's one
-# calling convention (decision 80) is CREDENTIALS_FILE AGENT. A
-# CREDENTIALS_FILE argument shaped like host:port, or an AGENT argument
-# naming a file that exists, means the two were transposed; this names
-# which, on stderr, rather than reporting a bare "credentials file not
-# found" for what is actually a swapped argument order. A copy of
-# scripts/_arg_check.sh's identical rule, kept separate because nothing
-# under use-cases/ sources across into scripts/.
-_RECIPE_AGENT_RE='^[^[:space:]/]+:[0-9]+$'
-
-_recipe_check_arg_order() {
-    local creds="$1" agent="$2" prog="$3"
-    if [[ "$creds" =~ $_RECIPE_AGENT_RE ]]; then
-        echo "$prog: CREDENTIALS_FILE argument '$creds' looks like AGENT (host:port)." >&2
-        echo "$prog: arguments are transposed. Usage: $prog CREDENTIALS_FILE AGENT" >&2
-        return 1
-    fi
-    if [[ ! "$agent" =~ $_RECIPE_AGENT_RE && -f "$agent" ]]; then
-        echo "$prog: AGENT argument '$agent' names an existing file." >&2
-        echo "$prog: arguments are transposed. Usage: $prog CREDENTIALS_FILE AGENT" >&2
-        return 1
-    fi
-    return 0
-}
+# The calling-convention check recipe_connect uses below,
+# snmp_check_arg_order, lives in lib/snmp_common.sh now (decision 91): it
+# was one of three near-identical shell copies of the same rule, already
+# drifted from the other two by the commit that created them. This file
+# sources lib/snmp_common.sh above, so nothing here needs its own copy.
 
 recipe_connect() {
     # $1 = prog name (for usage), $2 = description, remaining args = the
@@ -94,7 +75,7 @@ recipe_connect() {
     if [[ $# -ne 2 ]]; then
         recipe_usage "$prog" "$description"
     fi
-    if ! _recipe_check_arg_order "$1" "$2" "$prog"; then
+    if ! snmp_check_arg_order "$1" "$2" "$prog"; then
         exit 2
     fi
     AGENT="$2"

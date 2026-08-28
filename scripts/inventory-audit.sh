@@ -44,8 +44,6 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 # shellcheck source=/dev/null
 . "$REPO_ROOT/lib/snmp_common.sh"
-# shellcheck source=/dev/null
-. "$SCRIPT_DIR/_arg_check.sh"
 
 usage() {
     echo "usage: $(basename "$0") CREDENTIALS_FILE AGENT" >&2
@@ -59,7 +57,7 @@ if [[ $# -ne 2 ]]; then
 fi
 CREDS_FILE="$1"
 AGENT="$2"
-if ! _arg_check_order "$CREDS_FILE" "$AGENT" "$(basename "$0")"; then
+if ! snmp_check_arg_order "$CREDS_FILE" "$AGENT" "$(basename "$0")"; then
     exit 2
 fi
 
