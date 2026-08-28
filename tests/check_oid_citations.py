@@ -13,6 +13,20 @@ anything that looks binary. There is no extension allowlist: a fabricated
 OID in a ``Makefile`` or a CI workflow file is exactly as much a defect as
 one in a Markdown document.
 
+The scan is per line. The only line-crossing case handled is a line that
+ends mid-OID, immediately followed by a line beginning with ``.`` and a
+digit, the shape produced by a formatter or an editor wrapping one long
+literal. Nothing else joins two lines: a scan that merges lines more
+broadly can fabricate a finding that names an OID which does not appear
+anywhere in the file, which is worse than missing one.
+
+A file this checker cannot decode as UTF-8 fails the run outright, rather
+than being skipped in silence; a genuinely binary file is still skipped,
+but the two are counted and reported separately so they stay
+distinguishable. A directory reached only through a symlink is never
+descended into, matching ``rglob``, but is named in the summary rather
+than passed over.
+
 Usage:
     check_oid_citations.py [ROOT]
 
@@ -26,9 +40,9 @@ Standard library only, so this runs unmodified on a stock enterprise host.
 
 from __future__ import annotations
 
-import bisect
 import csv
 import fnmatch
+import os
 import re
 import sys
 from pathlib import Path
@@ -40,6 +54,21 @@ from pathlib import Path
 OID_PATTERN = re.compile(
     r"\b(?:1\.3\.6\.1|1\.0\.8802)(?:\.\d+){3,}\b"
 )
+
+# The trailing fragment of a line that is a genuine OID root followed by
+# too few arcs to match OID_PATTERN on its own (zero, one, or two, one
+# short of the {3,} OID_PATTERN requires). Anything with three or more
+# trailing arcs is already a complete match on its own and must not be
+# joined with whatever follows on the next line: that is the legal
+# instance-descendant case (e.g. ifOperStatus followed by an instance
+# number on the next line), not a split OID.
+SPLIT_TRAILING_FRAGMENT_PATTERN = re.compile(
+    r"\b(?:1\.3\.6\.1|1\.0\.8802)(?:\.\d+){0,2}$"
+)
+
+# The continuation of a split OID at the very start of the next line: one
+# or more ".<digits>" groups.
+SPLIT_LEADING_CONTINUATION_PATTERN = re.compile(r"^(?:\.\d+)+")
 
 TRUE_STRINGS = {"yes", "true", "1"}
 
@@ -55,15 +84,19 @@ ALWAYS_EXCLUDED_RELATIVE_PATHS = {
 # Directories never descended into, independent of the exceptions file.
 SKIP_DIR_NAMES = {".git"}
 
-# A wildcard exception pattern must carry at least this many literal
-# (non-wildcard) leading arcs, so a pattern like '*' or '1.*' cannot
-# blanket-suppress the checker across the whole enterprise arc.
-MIN_LITERAL_LEADING_ARCS = 6
-
 WILDCARD_CHARS = set("*?[")
 
-# How much of a file to sample when deciding whether it looks binary.
+# How much of a file's start is sampled when deciding whether it looks
+# binary (a NUL byte in this sample is treated as binary).
 BINARY_SNIFF_BYTES = 8192
+
+# Zero-width and other invisible characters, stripped from every scanned
+# file before matching. Left in place, one of these inserted between two
+# digits of a fabricated OID splits the regex match short, at a shorter
+# and possibly cited ancestor, which is the same silent-pass failure as a
+# truncated line.
+INVISIBLE_CHARS = "​‌‍⁠﻿­"
+_INVISIBLE_TRANSLATION = str.maketrans("", "", INVISIBLE_CHARS)
 
 
 def find_repo_root() -> Path:
@@ -81,7 +114,7 @@ def load_cited_oids(root: Path) -> list[tuple[tuple[int, ...], bool]]:
         sys.exit(2)
 
     cited: list[tuple[tuple[int, ...], bool]] = []
-    with oids_csv.open(newline="") as fh:
+    with oids_csv.open(newline="", encoding="utf-8") as fh:
         reader = csv.DictReader(fh)
         if reader.fieldnames is None or "numeric_oid" not in reader.fieldnames:
             print(
@@ -106,40 +139,69 @@ def load_cited_oids(root: Path) -> list[tuple[tuple[int, ...], bool]]:
     return cited
 
 
-def _validate_exception_pattern(pattern: str, path: Path, lineno: int) -> None:
-    """Reject a wildcard exception pattern with too few literal leading
-    arcs, so an entry like '*' or '1.*' cannot silently disarm the checker.
-    A fully literal pattern (no wildcard characters) needs no such check:
-    it can only ever match the one OID it spells out."""
-    if not any(ch in WILDCARD_CHARS for ch in pattern):
-        return
-    literal_leading = 0
+def _literal_prefix_arcs(pattern: str) -> tuple[int, ...]:
+    """The literal (non-wildcard) leading arcs of an exception pattern, as
+    a tuple of ints, stopping at the first arc that contains a wildcard
+    character."""
+    arcs: list[int] = []
     for arc in pattern.split("."):
         if arc.isdigit():
-            literal_leading += 1
+            arcs.append(int(arc))
         else:
             break
-    if literal_leading < MIN_LITERAL_LEADING_ARCS:
-        print(
-            f"error: {path}:{lineno}: exception pattern {pattern!r} has only "
-            f"{literal_leading} literal leading arc(s) before a wildcard; "
-            f"at least {MIN_LITERAL_LEADING_ARCS} are required",
-            file=sys.stderr,
-        )
-        sys.exit(2)
+    return tuple(arcs)
 
 
-def load_exceptions(root: Path) -> list[str]:
+def _is_descendant_of_a_cited_row(
+    literal_prefix: tuple[int, ...], cited: list[tuple[tuple[int, ...], bool]]
+) -> bool:
+    return any(
+        len(literal_prefix) >= len(candidate) and literal_prefix[: len(candidate)] == candidate
+        for candidate, _table_root in cited
+    )
+
+
+def _validate_exception_pattern(
+    pattern: str, path: Path, lineno: int, cited: list[tuple[tuple[int, ...], bool]]
+) -> None:
+    """Reject a wildcard exception pattern whose literal leading arcs are
+    not a descendant of some row already in reference/oids.csv. A
+    suppression can therefore only ever narrow something the citation
+    table already vouches for, such as a specific invented column beneath
+    a table_root row; it can never blanket-license a whole enterprise or
+    standard subtree the way a bare arc count could. A fully literal
+    pattern (no wildcard characters) needs no such check: it can only ever
+    match the one OID it spells out."""
+    if not any(ch in WILDCARD_CHARS for ch in pattern):
+        return
+    literal_prefix = _literal_prefix_arcs(pattern)
+    if _is_descendant_of_a_cited_row(literal_prefix, cited):
+        return
+    prefix_text = ".".join(str(arc) for arc in literal_prefix) or "(none)"
+    print(
+        f"error: {path}:{lineno}: exception pattern {pattern!r} is refused: "
+        f"its literal leading arcs ({prefix_text}) are not a descendant of "
+        "any row already in reference/oids.csv, so it would license OIDs "
+        "the citation table does not vouch for",
+        file=sys.stderr,
+    )
+    sys.exit(2)
+
+
+def load_exceptions(
+    root: Path, cited: list[tuple[tuple[int, ...], bool]]
+) -> list[str]:
     """Read reference/oid-exceptions.txt: one pattern per line, followed by
-    '# a reason' on the same line. A wildcard pattern must carry at least
-    MIN_LITERAL_LEADING_ARCS literal leading arcs. A line that is only a
-    comment, and blank lines, are ignored. Every other line must supply a
-    non-empty reason, or the checker refuses to run."""
+    '# a reason' on the same line. A wildcard pattern's literal leading
+    arcs must descend from a row already cited in reference/oids.csv. A
+    line that is only a comment, and blank lines, are ignored. Every other
+    line must supply a non-empty reason, or the checker refuses to run."""
     exceptions_path = root / "reference" / "oid-exceptions.txt"
     patterns: list[str] = []
     if not exceptions_path.is_file():
         return patterns
-    for lineno, raw_line in enumerate(exceptions_path.read_text().splitlines(), start=1):
+    lines = exceptions_path.read_text(encoding="utf-8").splitlines()
+    for lineno, raw_line in enumerate(lines, start=1):
         line = raw_line.strip()
         if not line or line.startswith("#"):
             continue
@@ -160,12 +222,23 @@ def load_exceptions(root: Path) -> list[str]:
                 file=sys.stderr,
             )
             sys.exit(2)
-        _validate_exception_pattern(pattern, exceptions_path, lineno)
+        _validate_exception_pattern(pattern, exceptions_path, lineno, cited)
         patterns.append(pattern)
     return patterns
 
 
+def _has_leading_zero_arc(oid: str) -> bool:
+    """True if any arc of the OID is written with a leading zero, e.g.
+    '02'. int() parsing collapses such an arc to the same value as its
+    unpadded form, which would otherwise launder a fabricated OID into a
+    cited one; a bare '0' is a legitimate arc (a scalar's trailing
+    instance, for example) and is not affected."""
+    return any(len(part) > 1 and part[0] == "0" for part in oid.split("."))
+
+
 def is_cited(oid: str, cited: list[tuple[tuple[int, ...], bool]]) -> bool:
+    if _has_leading_zero_arc(oid):
+        return False
     try:
         parts = tuple(int(part) for part in oid.split("."))
     except ValueError:
@@ -187,27 +260,12 @@ def is_excepted(oid: str, exception_patterns: list[str]) -> bool:
     return any(fnmatch.fnmatchcase(oid, pattern) for pattern in exception_patterns)
 
 
-def _looks_binary(path: Path) -> bool:
-    """A file is treated as binary, and skipped, if a sample of its start
-    contains a NUL byte or fails to decode as UTF-8."""
-    try:
-        with path.open("rb") as fh:
-            chunk = fh.read(BINARY_SNIFF_BYTES)
-    except OSError:
-        return True
-    if b"\x00" in chunk:
-        return True
-    try:
-        chunk.decode("utf-8")
-    except UnicodeDecodeError:
-        return True
-    return False
-
-
 def iter_scanned_files(root: Path):
-    """Walk every file under root, skipping .git/ and anything that looks
-    binary. There is no extension allowlist: an unrecognised extension, or
-    no extension at all, is scanned exactly like any other text file."""
+    """Walk every file under root, skipping .git/. There is no extension
+    allowlist: an unrecognised extension, or no extension at all, is
+    scanned exactly like any other text file. Whether a given file looks
+    binary or fails to decode is decided when it is read, not here, so
+    there is one place that answers that question rather than two."""
     excluded = {(root / rel).resolve() for rel in ALWAYS_EXCLUDED_RELATIVE_PATHS}
     checker_path = Path(__file__).resolve()
     for path in sorted(root.rglob("*")):
@@ -218,76 +276,144 @@ def iter_scanned_files(root: Path):
         resolved = path.resolve()
         if resolved == checker_path or resolved in excluded:
             continue
-        if _looks_binary(path):
-            continue
         yield path
 
 
-def _joined_with_line_starts(text: str) -> tuple[str, list[int]]:
-    """Strip each physical line and concatenate them with no separator, so
-    an OID wrapped across a line break by a formatter or an editor still
-    forms one continuous literal. Returns the joined text plus, for each
-    original line, the offset in the joined text where that line begins,
-    so a match's start offset can be mapped back to a 1-based line number."""
-    parts: list[str] = []
-    line_starts: list[int] = []
-    offset = 0
-    for line in text.splitlines():
-        stripped = line.strip()
-        line_starts.append(offset)
-        parts.append(stripped)
-        offset += len(stripped)
-    return "".join(parts), line_starts
+def find_symlinked_dirs(root: Path) -> list[Path]:
+    """Directories under root that are symlinks. os.walk does not follow
+    them by default, matching rglob, so a subtree behind one is never
+    scanned; that is the right call, but a silently unscanned subtree is
+    exactly the class of problem this checker exists to catch, so these
+    are counted and named rather than passed over."""
+    found: list[Path] = []
+    for dirpath, dirnames, _filenames in os.walk(root):
+        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIR_NAMES)
+        for name in dirnames:
+            candidate = Path(dirpath) / name
+            if candidate.is_symlink():
+                found.append(candidate)
+    return sorted(found)
 
 
-def _line_number_for_offset(line_starts: list[int], pos: int) -> int:
-    return bisect.bisect_right(line_starts, pos)
+def _read_scannable_text(path: Path) -> tuple[str | None, bool]:
+    """Read a file's full contents as UTF-8 text, stripping invisible
+    characters so they cannot split a fabricated OID into a shorter,
+    cited-looking ancestor.
+
+    Returns (text, is_binary). text is None if the file was not scanned at
+    all. is_binary distinguishes a genuinely binary file (a NUL byte in
+    its first BINARY_SNIFF_BYTES), an expected and non-fatal skip, from
+    every other failure to read or decode it, which is fatal: this
+    checker must never wave an unreadable file through in silence.
+    """
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return None, False
+    if b"\x00" in raw[:BINARY_SNIFF_BYTES]:
+        return None, True
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return None, False
+    return text.translate(_INVISIBLE_TRANSLATION), False
+
+
+def _split_oid_at_line_break(line: str, next_line: str) -> str | None:
+    """Detect the one genuine physical-line split this checker reassembles:
+    a line whose trailing token is a too-short-to-match fragment of an OID
+    root, immediately followed by a line beginning with '.' and a digit,
+    the shape a line-wrapped literal takes. Returns the reassembled OID
+    text if this fires and the reassembly forms a complete OID, else
+    None."""
+    trailing_match = SPLIT_TRAILING_FRAGMENT_PATTERN.search(line.rstrip())
+    if trailing_match is None:
+        return None
+    if len(next_line) < 2 or next_line[0] != "." or not next_line[1].isdigit():
+        return None
+    leading_match = SPLIT_LEADING_CONTINUATION_PATTERN.match(next_line)
+    if leading_match is None:
+        return None
+    candidate = trailing_match.group(0) + leading_match.group(0)
+    if OID_PATTERN.fullmatch(candidate) is None:
+        return None
+    return candidate
 
 
 def check(root: Path) -> int:
     cited = load_cited_oids(root)
-    exception_patterns = load_exceptions(root)
+    exception_patterns = load_exceptions(root, cited)
 
     findings: list[tuple[Path, int, str]] = []
     checked_count = 0
     files_with_oids = 0
+    binary_file_count = 0
+    undecodable_files: list[Path] = []
 
-    for path in sorted(iter_scanned_files(root)):
-        try:
-            text = path.read_text(errors="strict")
-        except (UnicodeDecodeError, OSError):
+    for path in iter_scanned_files(root):
+        text, is_binary = _read_scannable_text(path)
+        if text is None:
+            if is_binary:
+                binary_file_count += 1
+            else:
+                undecodable_files.append(path)
             continue
 
-        joined, line_starts = _joined_with_line_starts(text)
+        lines = text.splitlines()
         file_had_oid = False
-        for match in OID_PATTERN.finditer(joined):
-            oid = match.group(0)
-            lineno = _line_number_for_offset(line_starts, match.start())
-            checked_count += 1
-            file_had_oid = True
-            if is_cited(oid, cited):
-                continue
-            if is_excepted(oid, exception_patterns):
-                continue
-            findings.append((path, lineno, oid))
+        for i, line in enumerate(lines):
+            if i + 1 < len(lines):
+                split_oid = _split_oid_at_line_break(line, lines[i + 1])
+                if split_oid is not None:
+                    checked_count += 1
+                    file_had_oid = True
+                    if not is_cited(split_oid, cited) and not is_excepted(
+                        split_oid, exception_patterns
+                    ):
+                        findings.append((path, i + 1, split_oid))
+            for match in OID_PATTERN.finditer(line):
+                oid = match.group(0)
+                checked_count += 1
+                file_had_oid = True
+                if is_cited(oid, cited):
+                    continue
+                if is_excepted(oid, exception_patterns):
+                    continue
+                findings.append((path, i + 1, oid))
         if file_had_oid:
             files_with_oids += 1
 
-    if findings:
+    symlinked_dirs = find_symlinked_dirs(root)
+
+    if findings or undecodable_files:
         print(
-            f"OID citation check FAILED: {len(findings)} uncited OID(s) found\n",
+            f"OID citation check FAILED: {len(findings)} uncited OID(s), "
+            f"{len(undecodable_files)} file(s) could not be decoded\n",
             file=sys.stderr,
         )
         for path, lineno, oid in findings:
             rel = path.relative_to(root)
             print(f"{rel}:{lineno}: uncited OID {oid}", file=sys.stderr)
+        if undecodable_files:
+            print(
+                "\nfile(s) that could not be decoded as UTF-8, and were "
+                "therefore not scanned:",
+                file=sys.stderr,
+            )
+            for path in undecodable_files:
+                print(f"  {path.relative_to(root)}", file=sys.stderr)
         return 1
 
     print(
         f"OID citation check passed: {checked_count} OID(s) checked "
         f"across {files_with_oids} file(s) "
-        f"({len(exception_patterns)} exception(s) active)"
+        f"({len(exception_patterns)} exception(s) active, "
+        f"{binary_file_count} binary file(s) skipped, "
+        f"{len(symlinked_dirs)} symlinked director"
+        f"{'y' if len(symlinked_dirs) == 1 else 'ies'} not descended into)"
     )
+    for path in symlinked_dirs:
+        print(f"  symlinked directory not scanned: {path.relative_to(root)}")
     return 0
 
 

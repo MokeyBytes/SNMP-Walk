@@ -39,9 +39,19 @@ def _oid(*arcs: int) -> str:
     return ".".join(str(arc) for arc in arcs)
 
 
+def _oid_str(*arcs: str) -> str:
+    """Like _oid, but each arc is already a string.
+
+    Needed for a malformed arc such as '02': Python has no integer literal
+    for a leading zero, so the arcs must be passed as strings instead of
+    built from ints.
+    """
+    return ".".join(arcs)
+
+
 def _write(path: Path, content: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(content)
+    path.write_text(content, encoding="utf-8")
 
 
 def _make_repo(tmp_path: Path, oids_rows, extra_files, exceptions_text=""):
@@ -77,11 +87,31 @@ IF_OPER_STATUS_ROW = (
     "https://www.rfc-editor.org/rfc/rfc2863.txt,no\n"
 )
 
+SYS_DESCR_ROW = (
+    "SNMPv2-MIB,sysDescr,1.3.6.1.2.1.1.1,DisplayString,(scalar),"
+    "system description,high,"
+    "https://www.rfc-editor.org/rfc/rfc3418.txt,no\n"
+)
+
+SYS_UPTIME_ROW = (
+    "SNMPv2-MIB,sysUpTime,1.3.6.1.2.1.1.3,TimeTicks,(scalar),"
+    "time since last reinit,high,"
+    "https://www.rfc-editor.org/rfc/rfc3418.txt,no\n"
+)
+
+FLASH_DEVICE_TABLE_ROOT_ROW = (
+    "CISCO-FLASH-MIB,ciscoFlashDeviceTable,1.3.6.1.4.1.9.9.10.1.1.2,"
+    "SEQUENCE OF CiscoFlashDeviceEntry,ciscoFlashDeviceIndex,"
+    "table root,high,"
+    "https://raw.githubusercontent.com/cisco/cisco-mibs/main/v2/"
+    "CISCO-FLASH-MIB.my,yes\n"
+)
+
 
 class ScansEveryFileTests(unittest.TestCase):
-    """Item 1: the checker scans by denylist (skip .git/ and binaries), not
-    by an extension allowlist. Unknown extensions, and files with no
-    extension at all, must be scanned."""
+    """The checker scans by denylist (skip .git/ and binaries), not by an
+    extension allowlist. Unknown extensions, and files with no extension at
+    all, must be scanned."""
 
     def setUp(self):
         self._tmpdir = tempfile.TemporaryDirectory()
@@ -167,9 +197,11 @@ class ScansEveryFileTests(unittest.TestCase):
         self.assertNotIn(fabricated, combined)
 
 
-class JoinsPhysicalLinesTests(unittest.TestCase):
-    """Item 2: an OID wrapped across a line break must still be read as one
-    literal, with the finding reported at the line where it starts."""
+class GenuineLineSplitTests(unittest.TestCase):
+    """A line ending mid-OID, whose successor begins with '.' and a digit,
+    is the one genuine physical-line split this checker reassembles. This
+    replaces the old whole-file join: it fires only on this exact pattern,
+    never on the rest of the file."""
 
     def setUp(self):
         self._tmpdir = tempfile.TemporaryDirectory()
@@ -182,8 +214,9 @@ class JoinsPhysicalLinesTests(unittest.TestCase):
         # Each fragment alone is invisible to the checker: "1.3.6.1.4.1"
         # is too short to match the OID pattern (six arcs, one short of
         # the minimum seven under 1.3.6.1), and ".9.9.99999.1.2.3" does
-        # not start with a recognised root at all. Only once the physical
-        # lines are joined does the full, fabricated OID appear.
+        # not start with a recognised root at all. Only the narrow split
+        # detector, which fires because line 2 starts with '.' and a
+        # digit, reassembles the two into one literal.
         content = "The counter lives at 1.3.6.1.4.1\n.9.9.99999.1.2.3 on this agent.\n"
         _make_repo(self.tmp_path, [IF_DESCR_ROW], {"docs/wrapped.md": content})
 
@@ -197,10 +230,229 @@ class JoinsPhysicalLinesTests(unittest.TestCase):
         # the finding is attributed to line 1, where the OID starts
         self.assertTrue(":1:" in combined or "line 1" in combined.lower(), combined)
 
+    def test_cited_instance_split_across_a_line_break_still_passes(self):
+        """The split detector checks the reassembled OID against the
+        citation table like any other match: a legitimate wrapped OID
+        must still pass, not merely fail loudly."""
+        content = "ifOperStatus for this port is 1.3.6.1.2.1.2.2.1.8\n.3 on this agent.\n"
+        _make_repo(self.tmp_path, [IF_OPER_STATUS_ROW], {"docs/wrapped-ok.md": content})
+
+        result = _run_checker(self.tmp_path)
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
+class NoFabricationAcrossAdjacentLinesTests(unittest.TestCase):
+    """Round 2's regression: two innocent, unrelated OIDs sitting on
+    adjacent lines must never be merged into a finding that names an OID
+    that does not appear anywhere in the file."""
+
+    def setUp(self):
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.tmp_path = Path(self._tmpdir.name)
+
+    def tearDown(self):
+        self._tmpdir.cleanup()
+
+    def test_two_cited_oids_on_adjacent_lines_produce_no_finding(self):
+        content = (
+            "1.3.6.1.2.1.1.3.0|67|123456789\n"
+            "1.3.6.1.2.1.2.2.1.2.1|4|GigabitEthernet1/0/1\n"
+        )
+        _make_repo(
+            self.tmp_path,
+            [SYS_UPTIME_ROW, IF_DESCR_ROW],
+            {"lab/data/adjacent.snmprec": content},
+        )
+
+        result = _run_checker(self.tmp_path)
+
+        combined = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 0, combined)
+        self.assertNotIn("uncited OID", combined)
+
+
+class SixLineSnmprecFixtureTests(unittest.TestCase):
+    """The realistic case the round-2 review broke: a six-line .snmprec
+    fixture in the real OID|type|value shape, with a fabricated OID in the
+    middle. All six OIDs must be checked, and the fabricated one, and only
+    the fabricated one, must be reported, with the reported string matching
+    the OID exactly as written in the file."""
+
+    def setUp(self):
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.tmp_path = Path(self._tmpdir.name)
+
+    def tearDown(self):
+        self._tmpdir.cleanup()
+
+    def test_fabricated_oid_on_line_five_of_six_is_the_only_finding(self):
+        fabricated = _oid(1, 3, 6, 1, 4, 1, 9, 1, 24941, 3, 6, 1, 2, 1, 1, 3, 0)
+        content = (
+            "1.3.6.1.2.1.1.1.0|4|Cisco IOS Software, C9300L Software, Version 17.9.4a\n"
+            "1.3.6.1.2.1.1.3.0|67|123456789\n"
+            "1.3.6.1.2.1.2.2.1.2.1|4|GigabitEthernet1/0/1\n"
+            "1.3.6.1.2.1.2.2.1.8.1|2|1\n"
+            f"{fabricated}|4|not in the citation table\n"
+            "1.3.6.1.2.1.2.2.1.2.2|4|GigabitEthernet1/0/2\n"
+        )
+        _make_repo(
+            self.tmp_path,
+            [SYS_DESCR_ROW, SYS_UPTIME_ROW, IF_DESCR_ROW, IF_OPER_STATUS_ROW],
+            {"lab/data/c9300-stack.snmprec": content},
+        )
+
+        result = _run_checker(self.tmp_path)
+
+        combined = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0, combined)
+        finding_lines = [
+            line for line in combined.splitlines() if ": uncited OID " in line
+        ]
+        self.assertEqual(len(finding_lines), 1, combined)
+        self.assertIn(fabricated, finding_lines[0])
+        self.assertIn(":5:", finding_lines[0])
+
+
+class SwallowAndTruncateTests(unittest.TestCase):
+    """Two more symptoms of the same round-2 defect: an OID at the very
+    start of a line, right after a word-ending predecessor line, must not
+    be swallowed; an OID at the very end of a line, right before a
+    word-starting successor line, must not be truncated to a shorter,
+    cited ancestor."""
+
+    def setUp(self):
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.tmp_path = Path(self._tmpdir.name)
+
+    def tearDown(self):
+        self._tmpdir.cleanup()
+
+    def test_oid_at_start_of_line_after_a_word_ending_line_is_not_swallowed(self):
+        fabricated = _oid(1, 3, 6, 1, 4, 1, 9, 9, 99999, 1, 2, 3)
+        content = f"Then walk\n{fabricated}\n"
+        _make_repo(self.tmp_path, [IF_DESCR_ROW], {"docs/steps.md": content})
+
+        result = _run_checker(self.tmp_path)
+
+        combined = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0, combined)
+        self.assertIn(fabricated, combined)
+
+    def test_oid_at_end_of_line_before_a_word_starting_line_is_not_truncated(self):
+        # Arc 99 below is not a descendant of the cited ifOperStatus
+        # column, which ends in arc 8: the last arc differs. A truncation
+        # to the shared ancestor (ifEntry) would wrongly pass; the full,
+        # uncited literal must be reported.
+        uncited = _oid(1, 3, 6, 1, 2, 1, 2, 2, 1, 99)
+        content = f"Walk {uncited}\nreturns the widget index.\n"
+        _make_repo(self.tmp_path, [IF_OPER_STATUS_ROW], {"docs/steps.md": content})
+
+        result = _run_checker(self.tmp_path)
+
+        combined = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0, combined)
+        self.assertIn(uncited, combined)
+
+
+class EncodingTests(unittest.TestCase):
+    """A file this checker cannot decode as UTF-8 must fail the run and
+    name the file, never pass over it in silence."""
+
+    def setUp(self):
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.tmp_path = Path(self._tmpdir.name)
+
+    def tearDown(self):
+        self._tmpdir.cleanup()
+
+    def test_latin1_file_fails_the_run_and_names_the_file(self):
+        fabricated = _oid(1, 3, 6, 1, 4, 1, 9, 9, 99999, 1, 2, 3)
+        _write(
+            self.tmp_path / "reference" / "oids.csv",
+            OIDS_CSV_HEADER + IF_DESCR_ROW,
+        )
+        _write(self.tmp_path / "reference" / "oid-exceptions.txt", "")
+        latin1_path = self.tmp_path / "docs" / "latin1.md"
+        latin1_path.parent.mkdir(parents=True, exist_ok=True)
+        latin1_path.write_bytes(
+            f"Caf\xe9 reading: {fabricated} is fabricated.\n".encode("latin-1")
+        )
+
+        result = _run_checker(self.tmp_path)
+
+        combined = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0, combined)
+        self.assertIn("latin1.md", combined)
+
+
+class MalformedOidTests(unittest.TestCase):
+    """int() parsing collapses leading zeros, so a copy-paste artefact like
+    an arc written '02' must not launder into the cited OID '2'."""
+
+    def setUp(self):
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.tmp_path = Path(self._tmpdir.name)
+
+    def tearDown(self):
+        self._tmpdir.cleanup()
+
+    def test_leading_zero_arc_is_rejected_rather_than_laundered(self):
+        malformed = _oid_str("1", "3", "6", "1", "2", "1", "02", "2", "1", "8")
+        content = f"Column is `{malformed}`.\n"
+        _make_repo(self.tmp_path, [IF_OPER_STATUS_ROW], {"docs/malformed.md": content})
+
+        result = _run_checker(self.tmp_path)
+
+        combined = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0, combined)
+        self.assertIn(malformed, combined)
+
+    def test_bare_zero_arc_is_not_treated_as_a_leading_zero(self):
+        """A trailing instance arc of exactly '0' (e.g. a scalar's .0) is
+        not a leading-zero defect and must keep passing."""
+        content = "The scalar instance is `1.3.6.1.2.1.1.1.0`.\n"
+        _make_repo(self.tmp_path, [SYS_DESCR_ROW], {"docs/scalar.md": content})
+
+        result = _run_checker(self.tmp_path)
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
+class SymlinkedDirectoryTests(unittest.TestCase):
+    """rglob does not descend into a symlinked directory, which is the
+    right call, but the resulting unscanned subtree must be named in the
+    summary rather than passed over in silence."""
+
+    def setUp(self):
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.tmp_path = Path(self._tmpdir.name)
+
+    def tearDown(self):
+        self._tmpdir.cleanup()
+
+    def test_symlinked_directory_is_named_in_the_summary(self):
+        fabricated = _oid(1, 3, 6, 1, 4, 1, 9, 9, 99999, 1, 2, 3)
+        outside = self.tmp_path.parent / f"{self.tmp_path.name}-outside"
+        outside.mkdir()
+        self.addCleanup(lambda: __import__("shutil").rmtree(outside, ignore_errors=True))
+        _write(outside / "hidden.md", f"Never scanned: {fabricated}\n")
+
+        _make_repo(self.tmp_path, [IF_DESCR_ROW], {})
+        (self.tmp_path / "docs").mkdir(exist_ok=True)
+        (self.tmp_path / "docs" / "linked").symlink_to(outside, target_is_directory=True)
+
+        result = _run_checker(self.tmp_path)
+
+        combined = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 0, combined)
+        self.assertNotIn(fabricated, combined)
+        self.assertIn("linked", combined)
+
 
 class AncestorMatchingTests(unittest.TestCase):
-    """Item 3: an OID that is a proper ancestor of a cited row is cited too,
-    since every prefix of a verified chain is verified by construction."""
+    """An OID that is a proper ancestor of a cited row is cited too, since
+    every prefix of a verified chain is verified by construction."""
 
     def setUp(self):
         self._tmpdir = tempfile.TemporaryDirectory()
@@ -262,9 +514,9 @@ class AncestorMatchingTests(unittest.TestCase):
 
 
 class TableRootTests(unittest.TestCase):
-    """Item 4: a row flagged table_root=yes is citable itself, and licenses
-    genuine ancestors of it, but must not license an arbitrary invented
-    descendant beneath it."""
+    """A row flagged table_root=yes is citable itself, and licenses genuine
+    ancestors of it, but must not license an arbitrary invented descendant
+    beneath it."""
 
     def setUp(self):
         self._tmpdir = tempfile.TemporaryDirectory()
@@ -273,19 +525,10 @@ class TableRootTests(unittest.TestCase):
     def tearDown(self):
         self._tmpdir.cleanup()
 
-    def _table_root_row(self) -> str:
-        return (
-            "CISCO-FLASH-MIB,ciscoFlashDeviceTable,1.3.6.1.4.1.9.9.10.1.1.2,"
-            "SEQUENCE OF CiscoFlashDeviceEntry,ciscoFlashDeviceIndex,"
-            "table root,high,"
-            "https://raw.githubusercontent.com/cisco/cisco-mibs/main/v2/"
-            "CISCO-FLASH-MIB.my,yes\n"
-        )
-
     def test_the_table_root_oid_itself_is_cited(self):
         _make_repo(
             self.tmp_path,
-            [self._table_root_row()],
+            [FLASH_DEVICE_TABLE_ROOT_ROW],
             {"docs/flash.md": "The flash device table root is 1.3.6.1.4.1.9.9.10.1.1.2.\n"},
         )
 
@@ -296,7 +539,7 @@ class TableRootTests(unittest.TestCase):
     def test_a_genuine_ancestor_of_the_table_root_is_cited(self):
         _make_repo(
             self.tmp_path,
-            [self._table_root_row()],
+            [FLASH_DEVICE_TABLE_ROOT_ROW],
             {"docs/flash.md": "CISCO-FLASH-MIB itself is 1.3.6.1.4.1.9.9.10.\n"},
         )
 
@@ -308,7 +551,7 @@ class TableRootTests(unittest.TestCase):
         invented_column = _oid(1, 3, 6, 1, 4, 1, 9, 9, 10, 1, 1, 2, 1, 99)
         _make_repo(
             self.tmp_path,
-            [self._table_root_row()],
+            [FLASH_DEVICE_TABLE_ROOT_ROW],
             {"docs/flash.md": f"Column 99 is `{invented_column}`.\n"},
         )
 
@@ -320,8 +563,11 @@ class TableRootTests(unittest.TestCase):
 
 
 class ExceptionsFileGuardTests(unittest.TestCase):
-    """Item 6: a wildcard exception pattern must carry at least six literal
-    leading arcs, and every entry must carry a reason on the same line."""
+    """A wildcard exception pattern's literal prefix must be a descendant
+    of a row already in the citation table, so a suppression can only ever
+    narrow something already cited, never license a whole vendor or
+    standard branch. Every entry must also carry a reason on the same
+    line."""
 
     def setUp(self):
         self._tmpdir = tempfile.TemporaryDirectory()
@@ -344,12 +590,30 @@ class ExceptionsFileGuardTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0, combined)
         self.assertIn("*", combined)
 
-    def test_single_leading_arc_wildcard_is_refused(self):
+    def test_enterprises_wildcard_is_refused(self):
+        """1.3.6.1.4.1.* would license the entire vendor enterprise arc; it
+        narrows nothing already cited and must be refused."""
         _make_repo(
             self.tmp_path,
             [IF_DESCR_ROW],
             {},
-            exceptions_text="1.*  # too broad\n",
+            exceptions_text="1.3.6.1.4.1.*  # too broad\n",
+        )
+
+        result = _run_checker(self.tmp_path)
+
+        combined = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0, combined)
+        self.assertIn("descendant", combined.lower())
+
+    def test_mib2_wildcard_is_refused(self):
+        """1.3.6.1.2.1.* would license the entire standard management
+        branch; it narrows nothing already cited and must be refused."""
+        _make_repo(
+            self.tmp_path,
+            [IF_DESCR_ROW],
+            {},
+            exceptions_text="1.3.6.1.2.1.*  # too broad\n",
         )
 
         result = _run_checker(self.tmp_path)
@@ -384,13 +648,20 @@ class ExceptionsFileGuardTests(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
-    def test_wildcard_with_six_leading_arcs_and_a_reason_is_accepted(self):
-        fake_subtree_root = _oid(1, 3, 6, 1, 4, 1, 99999)
+    def test_wildcard_narrowing_a_cited_table_root_is_accepted(self):
+        """A wildcard whose literal prefix descends from an already-cited
+        row, here the flash device table root, is a legitimate narrowing
+        and must be accepted."""
+        invented_column_root = _oid(1, 3, 6, 1, 4, 1, 9, 9, 10, 1, 1, 2, 1)
+        invented_column = f"{invented_column_root}.99"
         _make_repo(
             self.tmp_path,
-            [IF_DESCR_ROW],
-            {"docs/counter-example.md": f"Anything under {fake_subtree_root}.1 is fake.\n"},
-            exceptions_text=f"{fake_subtree_root}.*  # whole fake subtree, teaching example\n",
+            [FLASH_DEVICE_TABLE_ROOT_ROW],
+            {"docs/counter-example.md": f"Column 99, `{invented_column}`, is invented.\n"},
+            exceptions_text=(
+                f"{invented_column_root}.*  "
+                "# invented column 99, teaching counter-example\n"
+            ),
         )
 
         result = _run_checker(self.tmp_path)
@@ -413,7 +684,7 @@ class ExceptionsFileGuardTests(unittest.TestCase):
 
 
 class InlineMarkerRemovedTests(unittest.TestCase):
-    """Item 5: the inline ignore marker is gone. There is one suppression
+    """The inline ignore marker is gone. There is one suppression
     mechanism, the exceptions file, because a file entry shows up in a diff
     and a marker matched inside running prose does not."""
 
@@ -534,10 +805,11 @@ class BaselineBehaviourTests(unittest.TestCase):
 
 
 class CrossTableConsistencyTests(unittest.TestCase):
-    """Item 9: enums.csv and oids.csv must key on the same (mib_module,
-    object_name) pairs. Checked against the real reference files, not a
-    throwaway fixture, so an edit to either table that breaks the join a
-    downstream slice needs is caught here rather than three slices later."""
+    """enums.csv and oids.csv must key on the same (mib_module,
+    object_name) pairs, and every enum row must carry its own citation.
+    Checked against the real reference files, not a throwaway fixture, so
+    an edit to either table that breaks a join or drops a citation is
+    caught here rather than three slices later."""
 
     @staticmethod
     def _read_oids_rows():
@@ -589,6 +861,18 @@ class CrossTableConsistencyTests(unittest.TestCase):
             [],
             f"oids.csv rows pointing at enums.csv with no matching rows "
             f"there: {dangling}",
+        )
+
+    def test_every_enum_row_has_a_non_empty_source_url(self):
+        blank = [
+            (row["mib_module"], row["object_name"], row["value"])
+            for row in self._read_enums_rows()
+            if not (row.get("source_url") or "").strip()
+        ]
+        self.assertEqual(
+            blank,
+            [],
+            f"enums.csv rows with an empty source_url: {blank}",
         )
 
 
