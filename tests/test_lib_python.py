@@ -65,6 +65,7 @@ from lib.snmpaudit.backends.subprocess_backend import (
     _cli_priv_token,
     _conf_directive_lines,
     _non_secret_args,
+    _normalise_cli_value,
 )
 from lib.snmpaudit.credentials import (
     Credentials,
@@ -95,6 +96,18 @@ OID_IF_PHYS_ADDRESS_1 = "1.3.6.1.2.1.2.2.1.6.1"
 OID_IF_ADMIN_STATUS_1 = "1.3.6.1.2.1.2.2.1.7.1"
 OID_ENT_PHYSICAL_SERIAL_NUM_EMPTY = "1.3.6.1.2.1.47.1.1.1.1.11.1"
 OID_ENT_PHYSICAL_SERIAL_NUM_SET = "1.3.6.1.2.1.47.1.1.1.1.11.1000"
+# entPhysicalHardwareRev.1001 (cited, reference/oids.csv): a printable
+# string, "A0", that also happens to satisfy the hex-octet-pair pattern,
+# distinct from every other SMI-type case already sampled (decision 65).
+OID_ENT_PHYSICAL_HARDWARE_REV_1001 = "1.3.6.1.2.1.47.1.1.1.1.8.1001"
+# cswSwitchMacAddress (cited, reference/oids.csv): the lexicographically
+# last populated column in the whole fixture, with real instances .1000
+# and .2000 only. Walking the column itself, rather than an instance past
+# its end, is where decision 64's defect lives: net-snmp repeats .2000,
+# the last real row, alongside its own end-of-view message once the walk
+# runs off the end of the whole tree, and that OID *is* a strict
+# descendant of this prefix.
+OID_CSW_SWITCH_MAC_ADDRESS = "1.3.6.1.4.1.9.9.500.1.2.1.1.7"
 # A prefix with no data anywhere at or beneath it in the whole fixture:
 # cswSwitchMacAddress (cited, reference/oids.csv) is the lexicographically
 # last populated column in the fixture, with instances .1000 and .2000
@@ -933,6 +946,22 @@ class RenderOctetsTests(unittest.TestCase):
         )
 
 
+class NormaliseCliValueHexHeuristicTests(unittest.TestCase):
+    """decision 65: net-snmp's own signal for "this is a hex dump, not a
+    printable string that happens to look like one" is trailing
+    whitespace before the closing quote, not merely every token being two
+    hex digits. "A0" satisfies the token pattern and is not a hex dump.
+    """
+
+    def test_a_printable_string_that_looks_like_hex_octets_is_left_alone(self):
+        self.assertEqual(_normalise_cli_value('"A0"'), "A0")
+
+    def test_a_genuine_hex_dump_carrying_net_snmps_trailing_space_decodes(self):
+        self.assertEqual(
+            _normalise_cli_value('"00 1A 6D AA BB 01 "'), "00:1a:6d:aa:bb:01"
+        )
+
+
 class IsStrictDescendantTests(unittest.TestCase):
     """decision 59: the rule that closes the walk-past-the-end class."""
 
@@ -980,6 +1009,39 @@ class WalkPastEndOfTreeFabricatesNothingTests(unittest.TestCase):
             rows = backend.walk(prefix)
 
         self.assertEqual(rows, [])
+
+    def test_the_last_real_row_repeated_beside_end_of_view_is_filtered_out(self):
+        # decision 64: the shape the earlier fix missed. Here the walk
+        # runs off the end of the *whole* tree partway through a column
+        # that does have data, so net-snmp's end-of-view message carries
+        # the last real row's OID, not the requested prefix, and that OID
+        # genuinely is a strict descendant of the column prefix. Only two
+        # of these ten lines are real data.
+        prefix = OID_CSW_SWITCH_MAC_ADDRESS
+        end_of_view = "No more variables left in this MIB View (It is past the end of the MIB tree)"
+        fake_stdout = (
+            f'.{prefix}.1000 "00 1A 6D AA BB 00 "\n'
+            f'.{prefix}.2000 "00 1A 6D AA CC 00 "\n'
+            + (f".{prefix}.2000 {end_of_view}\n" * 8)
+        )
+
+        with unittest.mock.patch(
+            "lib.snmpaudit.backends.subprocess_backend.subprocess.run"
+        ) as run:
+            run.return_value = subprocess.CompletedProcess(
+                args=["snmpbulkwalk"], returncode=0, stdout=fake_stdout, stderr=""
+            )
+            creds = Credentials(version="v2c", community="public")
+            backend = SubprocessBackend("127.0.0.1", 11161, creds)
+            rows = backend.walk(prefix)
+
+        self.assertEqual(
+            rows,
+            [
+                Row(f"{prefix}.1000", "00:1a:6d:aa:bb:00"),
+                Row(f"{prefix}.2000", "00:1a:6d:aa:cc:00"),
+            ],
+        )
 
     def test_a_no_such_instance_row_mid_walk_is_filtered_out(self):
         prefix = "1.3.6.1.2.1.2.2.1.2"
@@ -1146,6 +1208,27 @@ class SubprocessBackendAgainstLabTests(unittest.TestCase):
         rows = self.backend.walk(OID_PAST_END_OF_TREE)
         self.assertEqual(rows, [])
 
+    def test_walking_the_last_populated_column_returns_only_its_real_rows(self):
+        # decision 64, reproduced against the real net-snmp binary and the
+        # real lab: walking the lexicographically last populated column
+        # itself, not an empty instance past it, is where the fabrication
+        # actually lived. Real net-snmp output, ten lines, two real rows.
+        rows = self.backend.walk(OID_CSW_SWITCH_MAC_ADDRESS)
+        self.assertEqual(
+            rows,
+            [
+                Row(f"{OID_CSW_SWITCH_MAC_ADDRESS}.1000", "00:1a:6d:aa:bb:00"),
+                Row(f"{OID_CSW_SWITCH_MAC_ADDRESS}.2000", "00:1a:6d:aa:cc:00"),
+            ],
+        )
+
+    def test_gets_a_printable_string_that_looks_like_a_hex_dump(self):
+        # decision 65, reproduced against the real net-snmp binary and the
+        # real lab: "A0" must come back as "A0", not lower-cased as though
+        # it were a genuine hex dump.
+        row = self.backend.get(OID_ENT_PHYSICAL_HARDWARE_REV_1001)
+        self.assertEqual(row, Row(OID_ENT_PHYSICAL_HARDWARE_REV_1001, "A0"))
+
     def test_runs_without_pysnmp_importable(self):
         # Proves the "no packages installed" path for real, rather than by
         # inspection: block pysnmp's import machinery and confirm the
@@ -1210,6 +1293,20 @@ class PysnmpBackendAgainstLabTests(unittest.TestCase):
         rows = self.backend.walk(OID_PAST_END_OF_TREE)
         self.assertEqual(rows, [])
 
+    def test_walking_the_last_populated_column_returns_only_its_real_rows(self):
+        # decision 64: pysnmp's own lexicographicMode=False plus its
+        # is_strict_descendant check already close this shape; this pins
+        # that it stays closed rather than assuming it from the shared
+        # helper alone.
+        rows = self.backend.walk(OID_CSW_SWITCH_MAC_ADDRESS)
+        self.assertEqual(
+            rows,
+            [
+                Row(f"{OID_CSW_SWITCH_MAC_ADDRESS}.1000", "00:1a:6d:aa:bb:00"),
+                Row(f"{OID_CSW_SWITCH_MAC_ADDRESS}.2000", "00:1a:6d:aa:cc:00"),
+            ],
+        )
+
 
 @unittest.skipUnless(PYSNMP_AVAILABLE, "pysnmp is not installed; pip install -r requirements.txt")
 @unittest.skipUnless(LAB_UP, "lab is not reachable; run lab/lab.sh up first")
@@ -1254,6 +1351,20 @@ class BothBackendsAgreeTests(unittest.TestCase):
         self.assertEqual(pysnmp_rows, subprocess_rows)
         self.assertEqual(pysnmp_rows, [])
 
+    def test_pysnmp_and_subprocess_backends_agree_on_the_last_populated_column(self):
+        # decision 64: the shape an empty-subtree walk cannot exercise.
+        # Both backends must return the same two real rows, not the ten
+        # the subprocess side fabricated before the fix.
+        from lib.snmpaudit.backends.pysnmp_backend import PysnmpBackend
+
+        creds = Credentials(version="v2c", community="public")
+        pysnmp_rows = PysnmpBackend(LAB_HOST, LAB_PORT, creds).walk(OID_CSW_SWITCH_MAC_ADDRESS)
+        subprocess_rows = SubprocessBackend(LAB_HOST, LAB_PORT, creds).walk(
+            OID_CSW_SWITCH_MAC_ADDRESS
+        )
+        self.assertEqual(pysnmp_rows, subprocess_rows)
+        self.assertEqual(len(pysnmp_rows), 2)
+
 
 @unittest.skipUnless(PYSNMP_AVAILABLE, "pysnmp is not installed; pip install -r requirements.txt")
 @unittest.skipUnless(LAB_UP, "lab is not reachable; run lab/lab.sh up first")
@@ -1274,6 +1385,9 @@ class BothBackendsAgreeAcrossSmiTypesTests(unittest.TestCase):
         "TimeTicks (sysUpTime.0)": (OID_SYS_UPTIME_0, "123456789"),
         "OID-valued (sysObjectID.0)": (OID_SYS_OBJECT_ID_0, "1.3.6.1.4.1.9.1.2494"),
         "empty (entPhysicalSerialNum.1)": (OID_ENT_PHYSICAL_SERIAL_NUM_EMPTY, ""),
+        "printable string that looks like hex (entPhysicalHardwareRev.1001)": (
+            OID_ENT_PHYSICAL_HARDWARE_REV_1001, "A0",
+        ),
     }
 
     def test_backends_agree_on_the_pinned_value_for_each_smi_type(self):
