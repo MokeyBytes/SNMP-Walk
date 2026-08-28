@@ -64,23 +64,31 @@ dnf -y install \
     >/dev/null
 
 # The pipeline's own download follows this repository's fetch standard
-# (decision 55, mibs/fetch-mibs.sh): check the HTTP status explicitly
-# rather than trust a "successful" curl that actually saved a 404 page or
-# a proxy error, and pin a release rather than track a moving "stable"
-# pointer, so this line installs the same shellcheck build every run
-# rather than whatever happens to be current when CI executes.
+# (decision 55, mibs/fetch-mibs.sh) fully: separate curl's own exit status
+# from the HTTP status, and name each failure differently, rather than
+# trust a "successful" curl that actually saved a 404 page or a proxy
+# error -- or, on a curl-level failure (DNS, a proxy refusal), fail
+# silently under `set -e` inside the assignment with no message of its
+# own, which an earlier version of this line did. Pinned rather than
+# tracking a moving "stable" pointer, so this line installs the identical
+# build every run rather than whatever happens to be current when CI
+# executes.
 echo "=== installing shellcheck (no RHEL package for it; static binary release), pinned ==="
 ARCH="$(uname -m)"
 SHELLCHECK_VERSION="v0.11.0"
 SHELLCHECK_URL="https://github.com/koalaman/shellcheck/releases/download/${SHELLCHECK_VERSION}/shellcheck-${SHELLCHECK_VERSION}.linux.${ARCH}.tar.xz"
-SHELLCHECK_HTTP_STATUS="$(curl -sS --max-time 30 -L -o /tmp/shellcheck.tar.xz -w '%{http_code}' "$SHELLCHECK_URL")"
+SHELLCHECK_CURL_STATUS=0
+SHELLCHECK_HTTP_STATUS="$(curl -sS --max-time 30 -L -o /tmp/shellcheck.tar.xz -w '%{http_code}' "$SHELLCHECK_URL")" || SHELLCHECK_CURL_STATUS=$?
+if [[ "$SHELLCHECK_CURL_STATUS" -ne 0 ]]; then
+    echo "ci-entrypoint.sh: could not reach $SHELLCHECK_URL (curl exit $SHELLCHECK_CURL_STATUS) - check network connectivity" >&2
+    exit 1
+fi
 if [[ "$SHELLCHECK_HTTP_STATUS" != "200" ]]; then
     echo "ci-entrypoint.sh: fetching shellcheck $SHELLCHECK_VERSION for $ARCH returned HTTP $SHELLCHECK_HTTP_STATUS, not 200: $SHELLCHECK_URL" >&2
     exit 1
 fi
 tar -C /tmp -xf /tmp/shellcheck.tar.xz
 install -m 0755 "/tmp/shellcheck-${SHELLCHECK_VERSION}/shellcheck" /usr/local/bin/shellcheck
-shellcheck --version | head -2
 
 echo "=== creating a non-root user and a scratch copy of the checkout it owns ==="
 useradd -m ci
