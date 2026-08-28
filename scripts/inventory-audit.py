@@ -25,33 +25,23 @@ HOST defaults to $LAB_HOST or 127.0.0.1; PORT defaults to $LAB_PORT or
 ``pysnmp`` (lib.snmpaudit.backends.pysnmp_backend.PysnmpBackend); pass
 ``subprocess`` to use lib.snmpaudit.backends.subprocess_backend.SubprocessBackend
 instead, on a host where installing packages is not an option (decision 6).
-See "A known backend disagreement", below, before relying on that flag for
-anything this script prints from entPhysicalHardwareRev.
 
 scripts/inventory-audit.sh is the same audit in bash; both produce
-byte-identical output against the same agent when this script runs with
-its default ``pysnmp`` backend (tests/test_inventory_audit.sh).
-
-A known backend disagreement (not fixed by this slice, which does not own
-lib/snmpaudit): lib.snmpaudit.backends.subprocess_backend's own
-``_looks_like_hex_octets`` treats any quoted, space-free, two-hex-digit
-OctetString as a single non-printable byte, because it does not check for
-the trailing space net-snmp's own hex-dump format always carries. Against
-this lab, entPhysicalHardwareRev "A0" on both Fixed Module rows —
-genuinely printable, genuinely two ASCII characters — renders as "A0"
-through PysnmpBackend (correct: it inspects the real bytes) and as "a0"
-through SubprocessBackend (wrong: it re-derives printability from text
-that net-snmp had already rendered as printable). Confirmed live against
-this lab; see this slice's build report. This script's default backend
-does not have this problem.
+byte-identical output against the same agent, checked two ways
+(tests/test_inventory_audit.sh): each implementation's output is diffed
+against a checked-in expected report, tests/inventory-audit.expected, and
+the two implementations are also diffed directly against each other.
 
 Every numeric OID below is a row in reference/oids.csv; see there for
-type, index structure and citation.
+type, index structure and citation. Every enum label below is read from
+reference/enums.csv at runtime, not copied into this file, so the two
+never drift apart.
 """
 
 from __future__ import annotations
 
 import argparse
+import csv
 import os
 import sys
 from pathlib import Path
@@ -86,64 +76,80 @@ OID_CEFC_MODULE_OPER_STATUS = "1.3.6.1.4.1.9.9.117.1.2.1.1.2"
 OID_CEFC_FAN_TRAY_OPER_STATUS = "1.3.6.1.4.1.9.9.117.1.4.1.1.1"
 
 # ---------------------------------------------------------------------------
-# Enum labels (reference/enums.csv). Keyed by the *value*, not position: a
-# few of these enums are not in magnitude/alphabetical order in the source
-# MIB (see SCALE_EXPONENT below), so position-based tables would be wrong.
+# Enum labels: read from reference/enums.csv at runtime rather than copied
+# into this file, so the two never drift apart. Keyed by the *value*, not
+# position: a few of these enums are not in magnitude/alphabetical order
+# in the source MIB (see SCALE_EXPONENT below), so a position-based table
+# would be wrong.
 # ---------------------------------------------------------------------------
-CLASS_LABEL = {
-    1: "other", 2: "unknown", 3: "chassis", 4: "backplane", 5: "container",
-    6: "powerSupply", 7: "fan", 8: "sensor", 9: "module", 10: "port",
-    11: "stack", 12: "cpu",
+def load_enum_labels(module: str, object_name: str) -> dict[int, str]:
+    """The label reference/enums.csv gives each integer value
+    ``object_name`` (in ``module``) can hold.
+    """
+    labels: dict[int, str] = {}
+    path = REPO_ROOT / "reference" / "enums.csv"
+    with path.open(newline="", encoding="utf-8") as handle:
+        for row in csv.DictReader(handle):
+            if row["mib_module"] == module and row["object_name"] == object_name:
+                labels[int(row["value"])] = row["label"]
+    return labels
+
+
+CLASS_LABEL = load_enum_labels("ENTITY-MIB", "entPhysicalClass")
+
+# cswSwitchRole's own MIB text is CatOS-era wording. This report's display
+# layer maps "master" to "active", matching modern IOS-XE CLI vocabulary,
+# and leaves every other label exactly as reference/enums.csv gives it.
+ROLE_LABEL = {
+    value: ("active" if label == "master" else label)
+    for value, label in load_enum_labels("CISCO-STACKWISE-MIB", "cswSwitchRole").items()
 }
 
-ROLE_LABEL = {1: "active", 2: "member", 3: "notMember", 4: "standby"}
+STATE_LABEL = load_enum_labels("CISCO-STACKWISE-MIB", "cswSwitchState")
 
-STATE_LABEL = {
-    1: "waiting", 2: "progressing", 3: "added", 4: "ready", 5: "sdmMismatch",
-    6: "verMismatch", 7: "featureMismatch", 8: "newMasterInit",
-    9: "provisioned", 10: "invalid", 11: "removed",
+# Standard SI prefix meanings, not sourced from any MIB. Keyed by the
+# label reference/enums.csv gives each entSensorScale value (not by the
+# value itself), so a value-to-label mismatch there is inherited here
+# instead of silently drifting past a second, separately hand-copied
+# table. Cisco's own enum order is not magnitude order (exa sorts before
+# peta in the MIB text despite 10^18 > 10^15); reading by label sidesteps
+# that entirely.
+_SI_PREFIX_EXPONENT = {
+    "yocto": -24, "zepto": -21, "atto": -18, "femto": -15, "pico": -12,
+    "nano": -9, "micro": -6, "milli": -3, "units": 0, "kilo": 3,
+    "mega": 6, "giga": 9, "tera": 12, "peta": 15, "exa": 18, "zetta": 21,
+    "yotta": 24,
 }
-
-# entSensorScale (1..17) -> power-of-ten exponent. Cisco's own enum order is
-# not magnitude order (exa(14) sorts before peta(15) in the MIB text
-# despite 10^18 > 10^15); this table is keyed by the enum's numeric value
-# and carries the SI meaning of its label, not its position.
 SCALE_EXPONENT = {
-    1: -24, 2: -21, 3: -18, 4: -15, 5: -12, 6: -9, 7: -6, 8: -3, 9: 0,
-    10: 3, 11: 6, 12: 9, 13: 12, 14: 18, 15: 15, 16: 21, 17: 24,
+    value: _SI_PREFIX_EXPONENT[label]
+    for value, label in load_enum_labels("CISCO-ENTITY-SENSOR-MIB", "entSensorScale").items()
 }
 
-SENSOR_TYPE_LABEL = {
-    1: "other", 2: "unknown", 3: "voltsAC", 4: "voltsDC", 5: "amperes",
-    6: "watts", 7: "hertz", 8: "celsius", 9: "percentRH", 10: "rpm",
-    11: "cmm", 12: "truthvalue", 13: "specialEnum",
-}
+SENSOR_TYPE_LABEL = load_enum_labels("CISCO-ENTITY-SENSOR-MIB", "entSensorType")
 
+# Display unit abbreviations: this report's own choice, not a MIB fact, so
+# there is nothing in reference/enums.csv to read them from. Keyed by
+# label rather than value, for the same reason as SCALE_EXPONENT above.
+_UNIT_BY_TYPE_LABEL = {
+    "voltsAC": "VAC", "voltsDC": "V", "amperes": "A", "watts": "mW",
+    "hertz": "Hz", "celsius": "C", "percentRH": "%RH", "rpm": "RPM",
+    "cmm": "cmm",
+}
 SENSOR_TYPE_UNIT = {
-    3: "VAC", 4: "V", 5: "A", 6: "mW", 7: "Hz", 8: "C", 9: "%RH",
-    10: "RPM", 11: "cmm",
+    value: _UNIT_BY_TYPE_LABEL[label]
+    for value, label in SENSOR_TYPE_LABEL.items()
+    if label in _UNIT_BY_TYPE_LABEL
 }
 
-SENSOR_STATUS_LABEL = {1: "ok", 2: "unavailable", 3: "nonoperational"}
-
-POWER_STATUS_LABEL = {
-    1: "offEnvOther", 2: "on", 3: "offAdmin", 4: "offDenied",
-    5: "offEnvPower", 6: "offEnvTemp", 7: "offEnvFan", 8: "failed",
-    9: "onButFanFail", 10: "offCooling", 11: "offConnectorRating",
-    12: "onButInlinePowerFail",
-}
-
-MODULE_STATUS_LABEL = {
-    1: "unknown", 2: "ok", 3: "disabled", 4: "okButDiagFailed", 5: "boot",
-    6: "selfTest", 7: "failed", 8: "missing",
-}
-
-FAN_STATUS_LABEL = {1: "unknown", 2: "up", 3: "down", 4: "warning"}
+SENSOR_STATUS_LABEL = load_enum_labels("CISCO-ENTITY-SENSOR-MIB", "entSensorStatus")
+POWER_STATUS_LABEL = load_enum_labels("CISCO-ENTITY-FRU-CONTROL-MIB", "cefcFRUPowerOperStatus")
+MODULE_STATUS_LABEL = load_enum_labels("CISCO-ENTITY-FRU-CONTROL-MIB", "cefcModuleOperStatus")
+FAN_STATUS_LABEL = load_enum_labels("CISCO-ENTITY-FRU-CONTROL-MIB", "cefcFanTrayOperStatus")
 
 
 def format_scaled(value: int, exponent: int) -> str:
     """``value x 10^exponent`` as an exact decimal string, built by
-    shifting ``value``'s digits — pure integer/string arithmetic,
+    shifting ``value``'s digits. Pure integer/string arithmetic,
     deliberately not floating point, so this and inventory-audit.sh's
     identical shift produce the same digits every time.
     """
@@ -276,7 +282,10 @@ class InventoryAudit:
         lines.append("Physical containment tree (entPhysicalContainedIn), each entity's class, model, serial and revision:")
         lines.append("")
 
+        rendered: set[str] = set()
+
         def render_node(idx: str, depth: int) -> None:
+            rendered.add(idx)
             indent = "  " * depth
             class_num = class_of[idx]
             model = model_of.get(idx) or "-"
@@ -299,6 +308,20 @@ class InventoryAudit:
             )
         for idx in roots:
             render_node(idx, 0)
+
+        # decision 69: this report renders only what it can reach from the
+        # root, so an entity whose entPhysicalContainedIn names a parent
+        # that never renders (a broken chain, not just a missing root)
+        # would otherwise vanish with no warning and exit 0. Compare the
+        # entities the agent returned against the entities actually
+        # rendered, and name any gap.
+        unreachable = [idx for idx in all_idx if idx not in rendered]
+        if unreachable:
+            print(
+                f"inventory-audit.py: {len(unreachable)} of {len(all_idx)} entities are "
+                f"unreachable from the root and were not rendered: {', '.join(unreachable)}",
+                file=sys.stderr,
+            )
 
         lines.append("")
         lines.append("Notes:")

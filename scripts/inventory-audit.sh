@@ -21,10 +21,15 @@
 #   11161, matching lab/lab.sh's own defaults.
 #
 # scripts/inventory-audit.py is the same audit in Python; both produce
-# byte-identical output against the same agent (tests/test_inventory_audit.sh).
+# byte-identical output against the same agent, checked two ways
+# (tests/test_inventory_audit.sh): each implementation's output is diffed
+# against a checked-in expected report, tests/inventory-audit.expected,
+# and the two implementations are also diffed directly against each other.
 #
 # Every numeric OID below is a row in reference/oids.csv; see there for
-# type, index structure and citation.
+# type, index structure and citation. Every enum label below is read from
+# reference/enums.csv at runtime, not copied into this file, so the two
+# never drift apart.
 
 if [ -z "${BASH_VERSINFO:-}" ] || [ "${BASH_VERSINFO[0]}" -lt 4 ]; then
     echo "inventory-audit.sh requires bash 4 or newer (associative arrays build the containment tree)." >&2
@@ -90,6 +95,8 @@ OID_CEFC_FRU_POWER_OPER_STATUS="1.3.6.1.4.1.9.9.117.1.1.2.1.2"
 OID_CEFC_MODULE_OPER_STATUS="1.3.6.1.4.1.9.9.117.1.2.1.1.2"
 OID_CEFC_FAN_TRAY_OPER_STATUS="1.3.6.1.4.1.9.9.117.1.4.1.1.1"
 
+ENUMS_CSV="$REPO_ROOT/reference/enums.csv"
+
 # ---------------------------------------------------------------------------
 # Rendering: this repository's own pinned OctetString rule (decision 58),
 # computed straight from net-snmp's `-Oqnet` text.
@@ -102,13 +109,13 @@ OID_CEFC_FAN_TRAY_OPER_STATUS="1.3.6.1.4.1.9.9.117.1.4.1.1.1"
 # non-printable one as quoted, space-separated, uppercase hex pairs with a
 # TRAILING SPACE before the closing quote (its own per-byte "%02X " dump
 # format). That trailing space is the signal this repository's rendering
-# depends on: without checking for it, a printable string that merely
-# *looks* like hex — this fixture's own entPhysicalHardwareRev "A0" on
-# both Fixed Module rows — is misread as the single non-printable byte
-# 0xA0 and rendered as "a0". lib/snmpaudit/backends/subprocess_backend.py's
-# own `_looks_like_hex_octets` does not check for the trailing space and
-# has exactly this bug (confirmed live against this lab; see this slice's
-# build report). This script checks for it, so it renders "A0" correctly.
+# depends on. Without checking for it, a printable string that merely
+# looks like hex, such as this fixture's own entPhysicalHardwareRev "A0"
+# on both Fixed Module rows, is misread as the single non-printable byte
+# 0xA0 and rendered as "a0". This script shells out to snmpbulkwalk
+# directly and never calls lib/snmpaudit, so it checks for the trailing
+# space itself, the same rule lib/snmpaudit/backends/subprocess_backend.py's
+# own `_looks_like_hex_octets` applies.
 # ---------------------------------------------------------------------------
 
 inv_looks_like_hex_dump() {
@@ -176,17 +183,17 @@ inv_normalise_value() {
 # "No Such Object" are the documented pair, but this walk also filters
 # "No more variables left in this MIB View", net-snmp's own end-of-walk
 # marker. Without it, walking a prefix whose last real row is also the
-# last populated OID in the *entire* agent tree — cswSwitchMacAddress
-# below is exactly that column in this fixture — gets that marker text
-# back nine more times, each carrying the last real OID as if it were a
-# tenth, eleventh, ... row. `is_strict_descendant`
-# (lib/snmpaudit/backends/__init__.py) does not catch this shape: the
-# duplicated OID genuinely is a strict descendant of the requested prefix,
-# since it repeats the last *real* row's own OID. Confirmed live against
-# this lab in both this script and lib/snmpaudit's own SubprocessBackend
-# (see this slice's build report) — decision 59's own fix does not close
-# this particular shape of the class it names, and this script's own
-# filter is the one closing it here.
+# last populated OID in the entire agent tree (cswSwitchMacAddress below
+# is exactly that column in this fixture) gets that marker text back nine
+# more times, each carrying the last real OID as if it were a tenth,
+# eleventh, ... row. `is_strict_descendant` (lib/snmpaudit/backends/__init__.py)
+# does not catch this shape on its own: the duplicated OID genuinely is a
+# strict descendant of the requested prefix, since it repeats the last
+# real row's own OID. This script shells out to snmpbulkwalk directly and
+# never calls lib/snmpaudit, so this filter is load-bearing here
+# regardless of what lib/snmpaudit/backends/subprocess_backend.py does;
+# decision 64 closed the same shape there, on top of is_strict_descendant,
+# for the Python side.
 inv_walk() {
     local prefix="$1" line oid_token value oid
     while IFS= read -r line; do
@@ -207,7 +214,7 @@ inv_walk() {
 
 # inv_get OID: prints the normalised value of one instance on stdout and
 # returns 0, or returns 1 with nothing printed if the agent reports the
-# object absent (mib_support.probe's own "ask the agent directly" — this
+# object absent (mib_support.probe's own "ask the agent directly": this
 # is a targeted GET, never a walk, on the object being probed).
 inv_get() {
     local oid="$1" out
@@ -218,6 +225,17 @@ inv_get() {
     esac
     inv_normalise_value "${out#* }"
     return 0
+}
+
+# inv_enum_label MODULE OBJECT VALUE FALLBACK: the label reference/enums.csv
+# gives VALUE for OBJECT in MODULE, read from that file rather than a copy
+# of it embedded in this script, so the two never drift apart. Prints
+# FALLBACK if the reference table has no row for it.
+inv_enum_label() {
+    local module="$1" object="$2" value="$3" fallback="$4"
+    awk -F',' -v m="$module" -v o="$object" -v v="$value" -v fb="$fallback" \
+        'NR>1 && $1==m && $2==o && $3==v { print $4; found=1 } END { if (!found) print fb }' \
+        "$ENUMS_CSV"
 }
 
 # ---------------------------------------------------------------------------
@@ -277,24 +295,18 @@ while IFS=$'\t' read -r oid val; do SW_PRIORITY["${oid##*.}"]="$val"; done < <(i
 while IFS=$'\t' read -r oid val; do SW_STATE["${oid##*.}"]="$val"; done < <(inv_walk "$OID_CSW_SWITCH_STATE")
 while IFS=$'\t' read -r oid val; do SW_MAC["${oid##*.}"]="$val"; done < <(inv_walk "$OID_CSW_SWITCH_MAC_ADDRESS")
 
+# cswSwitchRole's own MIB text is CatOS-era wording. This report's display
+# layer maps "master" to "active", matching modern IOS-XE CLI vocabulary,
+# and leaves every other label exactly as reference/enums.csv gives it.
 role_label() {
-    case "$1" in
-        1) printf 'active' ;;
-        2) printf 'member' ;;
-        3) printf 'notMember' ;;
-        4) printf 'standby' ;;
-        *) printf 'role%s' "$1" ;;
-    esac
+    local raw
+    raw="$(inv_enum_label "CISCO-STACKWISE-MIB" "cswSwitchRole" "$1" "role$1")"
+    [[ "$raw" == "master" ]] && raw="active"
+    printf '%s' "$raw"
 }
 
 state_label() {
-    case "$1" in
-        1) printf 'waiting' ;; 2) printf 'progressing' ;; 3) printf 'added' ;;
-        4) printf 'ready' ;; 5) printf 'sdmMismatch' ;; 6) printf 'verMismatch' ;;
-        7) printf 'featureMismatch' ;; 8) printf 'newMasterInit' ;;
-        9) printf 'provisioned' ;; 10) printf 'invalid' ;; 11) printf 'removed' ;;
-        *) printf 'state%s' "$1" ;;
-    esac
+    inv_enum_label "CISCO-STACKWISE-MIB" "cswSwitchState" "$1" "state$1"
 }
 
 # ---------------------------------------------------------------------------
@@ -329,45 +341,47 @@ while IFS=$'\t' read -r oid val; do SENSOR_PRECISION["${oid##*.}"]="$val"; done 
 while IFS=$'\t' read -r oid val; do SENSOR_VALUE["${oid##*.}"]="$val"; done < <(inv_walk "$OID_ENT_SENSOR_VALUE")
 while IFS=$'\t' read -r oid val; do SENSOR_STATUS["${oid##*.}"]="$val"; done < <(inv_walk "$OID_ENT_SENSOR_STATUS")
 
-# entSensorScale (1..17) -> power-of-ten exponent. Cisco's own enum order
-# is not magnitude order (exa(14) sorts before peta(15) in the MIB text
-# despite 10^18 > 10^15); this table is keyed by the enum's numeric value
-# and carries the SI meaning of its label, not its position.
+# entSensorScale -> power-of-ten exponent, standard SI prefix meanings not
+# sourced from any MIB. Keyed by the label reference/enums.csv gives each
+# value (not by the value itself), so a value-to-label mismatch there is
+# inherited here instead of silently drifting past a second, separately
+# hand-copied table. Cisco's own enum order is not magnitude order
+# (exa(14) sorts before peta(15) in the MIB text despite 10^18 > 10^15);
+# reading by label sidesteps that entirely.
 sensor_scale_exponent() {
-    case "$1" in
-        1) printf -- '-24' ;; 2) printf -- '-21' ;; 3) printf -- '-18' ;;
-        4) printf -- '-15' ;; 5) printf -- '-12' ;; 6) printf -- '-9' ;;
-        7) printf -- '-6' ;; 8) printf -- '-3' ;; 9) printf '0' ;;
-        10) printf '3' ;; 11) printf '6' ;; 12) printf '9' ;;
-        13) printf '12' ;; 14) printf '18' ;; 15) printf '15' ;;
-        16) printf '21' ;; 17) printf '24' ;;
-        *) printf '0' ;;
-    esac
-}
-
-sensor_type_unit() {
-    case "$1" in
-        3) printf 'VAC' ;; 4) printf 'V' ;; 5) printf 'A' ;; 6) printf 'mW' ;;
-        7) printf 'Hz' ;; 8) printf 'C' ;; 9) printf '%%RH' ;; 10) printf 'RPM' ;;
-        11) printf 'cmm' ;; *) printf '' ;;
+    local label
+    label="$(inv_enum_label "CISCO-ENTITY-SENSOR-MIB" "entSensorScale" "$1" "")"
+    case "$label" in
+        yocto) printf -- '-24' ;; zepto) printf -- '-21' ;; atto) printf -- '-18' ;;
+        femto) printf -- '-15' ;; pico) printf -- '-12' ;; nano) printf -- '-9' ;;
+        micro) printf -- '-6' ;; milli) printf -- '-3' ;; units) printf '0' ;;
+        kilo) printf '3' ;; mega) printf '6' ;; giga) printf '9' ;;
+        tera) printf '12' ;; peta) printf '15' ;; exa) printf '18' ;;
+        zetta) printf '21' ;; yotta) printf '24' ;; *) printf '0' ;;
     esac
 }
 
 sensor_type_label() {
-    case "$1" in
-        1) printf 'other' ;; 2) printf 'unknown' ;; 3) printf 'voltsAC' ;;
-        4) printf 'voltsDC' ;; 5) printf 'amperes' ;; 6) printf 'watts' ;;
-        7) printf 'hertz' ;; 8) printf 'celsius' ;; 9) printf 'percentRH' ;;
-        10) printf 'rpm' ;; 11) printf 'cmm' ;; 12) printf 'truthvalue' ;;
-        13) printf 'specialEnum' ;; *) printf 'type%s' "$1" ;;
+    inv_enum_label "CISCO-ENTITY-SENSOR-MIB" "entSensorType" "$1" "type$1"
+}
+
+# Display unit abbreviations: this report's own choice, not a MIB fact, so
+# there is nothing in reference/enums.csv to read them from. Keyed by
+# label rather than value, for the same reason as sensor_scale_exponent
+# above.
+sensor_type_unit() {
+    local label
+    label="$(sensor_type_label "$1")"
+    case "$label" in
+        voltsAC) printf 'VAC' ;; voltsDC) printf 'V' ;; amperes) printf 'A' ;;
+        watts) printf 'mW' ;; hertz) printf 'Hz' ;; celsius) printf 'C' ;;
+        percentRH) printf '%%RH' ;; rpm) printf 'RPM' ;; cmm) printf 'cmm' ;;
+        *) printf '' ;;
     esac
 }
 
 sensor_status_label() {
-    case "$1" in
-        1) printf 'ok' ;; 2) printf 'unavailable' ;; 3) printf 'nonoperational' ;;
-        *) printf 'status%s' "$1" ;;
-    esac
+    inv_enum_label "CISCO-ENTITY-SENSOR-MIB" "entSensorStatus" "$1" "status$1"
 }
 
 inv_repeat_zero() {
@@ -377,7 +391,7 @@ inv_repeat_zero() {
 }
 
 # inv_format_scaled VALUE EXPONENT: VALUE x 10^EXPONENT, as an exact
-# decimal string built by shifting VALUE's digits — pure integer/string
+# decimal string built by shifting VALUE's digits. Pure integer/string
 # arithmetic, deliberately not floating point, so this and
 # inventory-audit.py's identical shift produce the same digits every time.
 inv_format_scaled() {
@@ -432,7 +446,7 @@ sensor_reading() {
 # walked (this agent populates both tables); fan-tray status is probed per
 # entity with a targeted GET, matching mib_support.probe's own "ask the
 # agent directly" contract, because this agent's own support for this MIB
-# does not extend to the fan-tray table (decision 16 — see NOTES).
+# does not extend to the fan-tray table (decision 16; see NOTES).
 # ---------------------------------------------------------------------------
 declare -A POWER_STATUS MODULE_STATUS
 
@@ -440,28 +454,15 @@ while IFS=$'\t' read -r oid val; do POWER_STATUS["${oid##*.}"]="$val"; done < <(
 while IFS=$'\t' read -r oid val; do MODULE_STATUS["${oid##*.}"]="$val"; done < <(inv_walk "$OID_CEFC_MODULE_OPER_STATUS")
 
 power_status_label() {
-    case "$1" in
-        1) printf 'offEnvOther' ;; 2) printf 'on' ;; 3) printf 'offAdmin' ;;
-        4) printf 'offDenied' ;; 5) printf 'offEnvPower' ;; 6) printf 'offEnvTemp' ;;
-        7) printf 'offEnvFan' ;; 8) printf 'failed' ;; 9) printf 'onButFanFail' ;;
-        10) printf 'offCooling' ;; 11) printf 'offConnectorRating' ;;
-        12) printf 'onButInlinePowerFail' ;; *) printf 'power%s' "$1" ;;
-    esac
+    inv_enum_label "CISCO-ENTITY-FRU-CONTROL-MIB" "cefcFRUPowerOperStatus" "$1" "power$1"
 }
 
 module_status_label() {
-    case "$1" in
-        1) printf 'unknown' ;; 2) printf 'ok' ;; 3) printf 'disabled' ;;
-        4) printf 'okButDiagFailed' ;; 5) printf 'boot' ;; 6) printf 'selfTest' ;;
-        7) printf 'failed' ;; 8) printf 'missing' ;; *) printf 'module%s' "$1" ;;
-    esac
+    inv_enum_label "CISCO-ENTITY-FRU-CONTROL-MIB" "cefcModuleOperStatus" "$1" "module$1"
 }
 
 fan_status_label() {
-    case "$1" in
-        1) printf 'unknown' ;; 2) printf 'up' ;; 3) printf 'down' ;;
-        4) printf 'warning' ;; *) printf 'fan%s' "$1" ;;
-    esac
+    inv_enum_label "CISCO-ENTITY-FRU-CONTROL-MIB" "cefcFanTrayOperStatus" "$1" "fan$1"
 }
 
 # ---------------------------------------------------------------------------
@@ -515,17 +516,14 @@ compose_extra() {
 # Print the tree, depth-first, siblings in ascending entPhysicalIndex order.
 # ---------------------------------------------------------------------------
 class_label() {
-    case "$1" in
-        1) printf 'other' ;; 2) printf 'unknown' ;; 3) printf 'chassis' ;;
-        4) printf 'backplane' ;; 5) printf 'container' ;; 6) printf 'powerSupply' ;;
-        7) printf 'fan' ;; 8) printf 'sensor' ;; 9) printf 'module' ;;
-        10) printf 'port' ;; 11) printf 'stack' ;; 12) printf 'cpu' ;;
-        *) printf 'class%s' "$1" ;;
-    esac
+    inv_enum_label "ENTITY-MIB" "entPhysicalClass" "$1" "class$1"
 }
+
+declare -A RENDERED
 
 print_node() {
     local idx="$1" depth="$2" indent="" i model serial hwrev class
+    RENDERED["$idx"]=1
     for ((i = 0; i < depth; i++)); do indent+="  "; done
     class="${CLASS_OF[$idx]:-2}"
     model="${MODEL_OF[$idx]:-}"
@@ -561,6 +559,19 @@ done
 
 if [[ "$root_count" -ne 1 ]]; then
     echo "inventory-audit.sh: expected exactly one root entity (entPhysicalContainedIn=0), found $root_count" >&2
+fi
+
+# decision 69: this report renders only what it can reach from the root,
+# so an entity whose entPhysicalContainedIn names a parent that never
+# renders (a broken chain, not just a missing root) would otherwise
+# vanish with no warning and exit 0. Compare the entities the agent
+# returned against the entities actually rendered, and name any gap.
+unreachable=()
+for idx in "${ALL_IDX[@]}"; do
+    [[ -z "${RENDERED[$idx]:-}" ]] && unreachable+=("$idx")
+done
+if [[ "${#unreachable[@]}" -gt 0 ]]; then
+    echo "inventory-audit.sh: ${#unreachable[@]} of ${#ALL_IDX[@]} entities are unreachable from the root and were not rendered: ${unreachable[*]}" >&2
 fi
 
 cat <<'NOTES'

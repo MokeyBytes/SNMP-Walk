@@ -14,7 +14,9 @@ $ scripts/inventory-audit.sh /tmp/creds.env 127.0.0.1 11161
 
 **Simulated.** Every value below came from the offline lab (`docs/08-the-offline-lab.md`),
 not a real Catalyst 9300. `scripts/inventory-audit.py /tmp/creds.env 127.0.0.1 11161`
-produces the identical report; `tests/test_inventory_audit.sh` diffs the two directly.
+produces the identical report. `tests/test_inventory_audit.sh` diffs each script's output
+against a checked-in expected report, `tests/inventory-audit.expected`, and diffs the two
+scripts against each other as a second, independent check.
 
 ```
 Inventory audit (simulated lab data; see docs/08-the-offline-lab.md)
@@ -55,11 +57,19 @@ fixed: a stack contains chassis, a chassis contains modules and containers, a co
 holds a power supply or a fan, a module holds ports, and a port can itself contain a
 transceiver module carrying sensor entities. Both scripts walk the whole table once,
 build a `(child, parent)` map, and print it depth-first from whichever entity has
-`entPhysicalContainedIn = 0` — the lab's fixture is single-rooted, one `stack(11)`
-entity containing both chassis, five levels deep at its deepest point (`stack` →
-`chassis` → `module` → `port` → `module` → `sensor`). Neither script hardcodes that
-depth; `tests/test_inventory_audit.sh` asserts specific nesting levels for entities at
-each depth, so flattening the tree or assuming a fixed depth goes red.
+`entPhysicalContainedIn = 0`. The lab's fixture is single-rooted, one `stack(11)` entity
+containing both chassis, five levels deep at its deepest point (`stack` -> `chassis` ->
+`module` -> `port` -> `module` -> `sensor`). Neither script hardcodes that depth;
+`tests/test_inventory_audit.sh` asserts specific nesting levels for entities at each
+depth, so flattening the tree or assuming a fixed depth goes red.
+
+A report renders only what it can reach from that root: an entity whose own
+`entPhysicalContainedIn` names a parent that itself never renders (a broken chain, not
+just a missing root) would otherwise disappear with no warning and a successful exit.
+Both scripts compare the entities the agent returned against the entities actually
+rendered and name any gap on stderr. `tests/test_inventory_audit.sh` proves this against
+a second lab instance, seeded from a copy of the tracked fixture with one entity's
+`entPhysicalContainedIn` repointed at an index that does not exist.
 
 `entPhysicalIndex` itself never appears as a fetched column: RFC 4133 declares it
 `not-accessible`, since it exists only as the trailing arc of every other column's own
@@ -79,11 +89,12 @@ join is on the index alone, not on assuming a class, since decision 16's own cau
 against assuming MIB behaviour extends to assuming which `entPhysicalClass` a stack
 member reports as).
 
-`cswSwitchRole`'s enum text is `master(1)`/`member(2)`/`notMember(3)`/`standby(4)` —
+`cswSwitchRole`'s enum text (`reference/enums.csv`) is `master(1)`/`member(2)`/`notMember(3)`/`standby(4)`,
 wording from CatOS-era StackWise, not the `active`/`standby`/`member` vocabulary modern
-IOS-XE's own CLI uses. This script maps `master` to `active` in its display layer and
-leaves the rest as printed; `tests/test_inventory_audit.sh` asserts both the mapped
-output and that the raw word `master` never leaks into the report.
+IOS-XE's own CLI uses. Both scripts read that raw label from `reference/enums.csv` at
+runtime and map `master` to `active` in their display layer, leaving the rest as read;
+`tests/test_inventory_audit.sh` asserts both the mapped output and that the raw word
+`master` never leaks into the report.
 
 ## The sensor arithmetic
 
@@ -96,10 +107,11 @@ actual_value = entSensorValue x 10^(scale exponent) x 10^(-precision)
 ```
 
 `entSensorScale` is an enum from `yocto(1)` (10⁻²⁴) to `yotta(17)` (10²⁴); `entSensorPrecision`
-is the number of implied decimal places. Neither script hardcodes a lookup table shaped
-like the enum's own ordering — Cisco's enum text is not sorted by magnitude (`exa(14)`
-precedes `peta(15)` in the MIB despite 10¹⁸ > 10¹⁵) — each keys its table by the enum
-*value* and the SI meaning of its label instead.
+is the number of implied decimal places. Cisco's enum text is not sorted by magnitude:
+`exa(14)` precedes `peta(15)` in the MIB despite 10¹⁸ > 10¹⁵. Neither script hardcodes a
+lookup table shaped like that ordering; each reads the value-to-label mapping from
+`reference/enums.csv` at runtime and keys its own exponent table by the SI meaning of the
+*label* rather than the value's position.
 
 Worked from this lab's own fixture, `Te1/1/1`'s five DOM sensors:
 
@@ -113,48 +125,50 @@ Worked from this lab's own fixture, `Te1/1/1`'s five DOM sensors:
 
 The chassis temperature sensors show why `entSensorPrecision` can be zero: `entPhysicalIndex`
 `10001`'s raw reading is `value=42, scale=units(9), precision=0`, which is exactly `42`, no
-decimal point at all — a script that always prints one decimal place would print `42.0`,
+decimal point at all. A script that always prints one decimal place would print `42.0`,
 a digit the agent never sent.
 
-Both scripts compute this with exact integer/string digit-shifting, never floating point:
+Both scripts compute this with exact integer/string digit-shifting, never floating point.
 `entSensorValue` and the derived exponent are combined by moving the decimal point the
 right number of places through string slicing, not by multiplying floats and rounding. The
 two implementations, written independently, produce byte-identical digits for exactly this
-reason. `tests/test_inventory_audit.sh` checks the result a third way again: real
-floating-point arithmetic in `awk`, from the raw values it walks itself, live, straight
-from the lab — a different method arriving at the same numbers.
+reason. `tests/test_inventory_audit.sh` checks the result a third way: real floating-point
+arithmetic in `awk`, from the raw values it walks itself, live, from the lab, a different
+method arriving at the same numbers, anchored to each sensor's own line in the report so
+two same-unit sensors trading readings cannot pass by both appearing somewhere in the file.
 
-**`watts(6)` readings are shown in milliwatts**, not raw watts: the formula above already
-produces a number in the base SI unit (`0.0004` W), which this script multiplies by 1000
+**`watts(6)` readings are shown in milliwatts**, not raw watts. The formula above already
+produces a number in the base SI unit (`0.0004` W). This script multiplies that by 1000
 for display, since a fraction of a watt is not how anyone reads an optical power budget.
 
 ### Why there is no dBm figure anywhere in this report
 
 Decision 27 in this effort's own record was left open rather than guessed at, and this
 script resolves it by not guessing: **this platform's `CISCO-ENTITY-SENSOR-MIB` defines no
-decibel-milliwatt sensor type.** Its `entSensorType` enumeration
-(`reference/enums.csv`) runs `other(1)` through `specialEnum(13)` and stops; the string
-"dBm" appears nowhere in the module. A research pass that fed an earlier draft of this
-effort's own scout return claimed a `dBm(14)` value was added in a 2003 revision — that
-claim does not hold up against the module text itself, and this script does not act on it.
+decibel-milliwatt sensor type.** Its `entSensorType` enumeration (`reference/enums.csv`)
+runs `other(1)` through `specialEnum(13)` and stops; the string "dBm" appears nowhere in
+the module. A research pass that fed an earlier draft of this effort's own scout return
+claimed a `dBm(14)` value was added in a 2003 revision. That claim does not hold up
+against the module text itself, and this script does not act on it.
 
-What this platform actually reports for optical power is `watts(6)`, scaled to milliwatts
-as shown above. Converting a milliwatt reading to dBm is one line of arithmetic
-(`10 x log10(mW)`; `0.40 mW → -3.98 dBm`), and it is the reader's own arithmetic to do, on
-a value this script actually received, rather than a unit this script invents on the
-switch's behalf. `tests/test_inventory_audit.sh` asserts no `reading=...dBm` figure is
-ever printed.
+**Unverified against real hardware.** What this lab's own fixture reports for optical
+power is `watts(6)`, scaled to milliwatts as shown above; no C9300 has been walked to
+confirm a real switch answers the same way, and decision 27 remains open on that point.
+Converting a milliwatt reading to dBm is one line of arithmetic (`10 x log10(mW)`;
+`0.40 mW -> -3.98 dBm`), and it is the reader's own arithmetic to do, on a value this
+script actually received, rather than a unit this script invents on the switch's behalf.
+`tests/test_inventory_audit.sh` asserts no `reading=...dBm` figure is ever printed.
 
 ## Probe, never assume: `CISCO-ENTITY-FRU-CONTROL-MIB`
 
 This report reads power-supply and module operational status
 (`cefcFRUPowerOperStatus`, `cefcModuleOperStatus`) from `CISCO-ENTITY-FRU-CONTROL-MIB`,
 and both are populated on this lab's fixture (`power=on`, `module-status=ok`, above). The
-same MIB also defines a fan-tray table, `cefcFanTrayOperStatus` — and this agent, despite
+same MIB also defines a fan-tray table, `cefcFanTrayOperStatus`, and this agent, despite
 supporting the rest of the MIB, does not populate it. This report probes it directly with
-a targeted `GET` per fan entity (the same "ask the agent, don't trust a support list"
-principle `mib_support.probe` and `snmp_probe_mib` apply elsewhere in this repository —
-decision 16) and prints `fan-status=unsupported` rather than a blank field or an invented
+a targeted `GET` per fan entity, the same "ask the agent, don't trust a support list"
+principle `mib_support.probe` and `snmp_probe_mib` apply elsewhere in this repository
+(decision 16), and prints `fan-status=unsupported` rather than a blank field or an invented
 status. `tests/test_inventory_audit.sh` checks both halves of this pair: the populated
 power-supply rows and the genuinely-absent fan rows, so a change that started printing a
 blank or a guessed value in either direction goes red.
@@ -162,10 +176,10 @@ blank or a guessed value in either direction goes red.
 ## `entAliasMappingIdentifier`: physical entity to `ifIndex`
 
 Each port entity's row in the tree carries `ifIndex=N`, resolved through
-`entAliasMappingTable`. Its `entAliasMappingIdentifier` column is a `RowPointer` — an OID,
-not a plain integer — pointing at a conceptual row elsewhere in the MIB tree; for this
-repository's purposes, that row is always `ifIndex.N`, and the ifIndex is the *trailing
-arc* of the pointer's own value, not something fetched separately. Walking
+`entAliasMappingTable`. Its `entAliasMappingIdentifier` column is a `RowPointer`, an OID
+rather than a plain integer, pointing at a conceptual row elsewhere in the MIB tree. For
+this repository's purposes, that row is always `ifIndex.N`, and the ifIndex is the
+*trailing arc* of the pointer's own value, not something fetched separately. Walking
 `entAliasMappingIdentifier` once and reading the last arc of each returned OID is the whole
 mechanism; `entAliasLogicalIndexOrZero`, part of the table's index, is never fetched as a
 column, for the same not-accessible reason `entPhysicalIndex` isn't.
@@ -173,7 +187,7 @@ column, for the same not-accessible reason `entPhysicalIndex` isn't.
 ## What's stable across a reboot, and what isn't
 
 Neither `entPhysicalIndex` nor `ifIndex` is guaranteed stable across a reboot or an
-online-insertion-and-removal (OIR) event — Cisco says so directly for both. Comparing two
+online-insertion-and-removal (OIR) event; Cisco says so directly for both. Comparing two
 runs of this audit by index alone, days apart, risks comparing two different physical
 entities that happen to share a number. `entPhysicalSerialNum` is the stable key: a power
 supply keeps its serial number for its whole service life regardless of which bay it's
@@ -188,34 +202,15 @@ system/hardware cookbook, `use-cases/system/`). The fan-tray probe above is this
 own, in-scope instance of the same "probe, never assume" discipline: a real branch this
 agent does not answer, reported as `unsupported`.
 
-## A rendering hazard found while building this script
+## Two implementations, two ways to reach the agent
 
-`lib/snmpaudit/backends/subprocess_backend.py`'s own `_looks_like_hex_octets` decides
-whether a quoted `OctetString` is net-snmp's hex-dump rendering by checking whether every
-space-separated token is two hex digits — but it does not check for the trailing space
-net-snmp's hex-dump format always carries. A printable string that happens to *look* like
-hex, with no internal space at all, is misread as a single non-printable byte. This
-platform's own fixture exercises exactly that case: `entPhysicalHardwareRev` is `A0` on
-both stack members' Fixed Module rows (`entPhysicalIndex` `1001` and `2001`) — two
-printable ASCII characters, not a byte. `PysnmpBackend`, which inspects the real
-`OctetString` bytes rather than re-parsing net-snmp's text, renders it correctly (`A0`);
-`SubprocessBackend` renders it `a0`. Both are reachable live against this lab today.
-
-This is outside this slice's ownership (`lib/snmpaudit/` belongs to the Python toolkit
-slice) and is not changed here. `scripts/inventory-audit.py` defaults to `PysnmpBackend`
-for exactly this reason, and `scripts/inventory-audit.sh` — which has no choice but to
-shell out — checks for the trailing space itself rather than reusing the ambiguous
-heuristic. `tests/test_inventory_audit.sh` asserts `hw-rev=A0`, not `a0`, on both rows. A
-reader who passes `--backend subprocess` to `inventory-audit.py` will see this platform's
-own upstream bug on those two rows until it is fixed where it lives.
-
-A second, independent bug in the same file surfaced while confirming the first: walking
-`cswSwitchMacAddress` — the lexicographically last populated column in this fixture's
-whole tree — past its two real rows returns net-snmp's own end-of-walk marker text
-("No more variables left in this MIB View...") nine more times, each carrying the last
-real row's OID as though it were a tenth, eleventh, ... row of data.
-`is_strict_descendant` (the mechanism decision 59 added to close exactly this class of
-bug) does not catch this particular shape, because the duplicated OID genuinely is a
-strict descendant of the walked prefix — it is a *repeat* of the last real row's own OID,
-not a foreign one from elsewhere in the tree. Both of this slice's own scripts filter this
-marker text explicitly, in addition to the `is_strict_descendant` check.
+`scripts/inventory-audit.py` defaults to `lib.snmpaudit.backends.pysnmp_backend.PysnmpBackend`.
+Pass `--backend subprocess` to use `SubprocessBackend` instead, which shells out to
+net-snmp's own command-line tools rather than a Python SNMP library, on a host where
+installing packages is not an option (decision 6). Both backends, and
+`scripts/inventory-audit.sh`'s own direct use of those same command-line tools, produce
+byte-identical reports against this lab (`tests/test_inventory_audit.sh`), including
+`hw-rev=A0` on both stack members' Fixed Module rows, a printable string that looks like a
+single hex byte and must render as text, and `cswSwitchMacAddress`, the lexicographically
+last populated column in this fixture's whole tree, where a naive walk risks mistaking
+net-snmp's own end-of-walk marker for real data past the last row.
