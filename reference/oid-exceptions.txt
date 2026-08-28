@@ -1,17 +1,24 @@
 # OID citation checker exceptions.
 #
-# One OID or glob per line. '#' starts a comment (to end of line). Blank
-# lines are ignored. Matching is against the literal OID text the checker
-# extracted, using shell-style glob syntax (fnmatch), so '*' and '?' work
-# as wildcards inside a dotted-decimal string.
+# One line per entry: PATTERN, then whitespace, then '#' and a reason. The
+# reason is required; an entry without one is refused. A blank line, or a
+# line starting with '#', is ignored.
 #
-# This file exists so a document can show a deliberately fabricated OID as
-# a teaching counter-example — for instance, a lesson demonstrating what an
-# invented, uncited OID looks like — without failing the citation check.
-# Prefer the inline `oid-check: ignore` marker for a one-off case in a
-# document; use this file when the same fabricated example needs to appear
-# in more than one place.
+# PATTERN is matched against the literal OID text the checker extracted,
+# using shell-style glob syntax (fnmatch). A wildcard pattern ('*' or '?')
+# must carry at least six literal leading arcs before the first wildcard
+# character, so an entry like '*' or '1.*' is refused rather than silently
+# suppressing every finding in the repository.
 #
-# No entries are needed by this slice. Add one here, with a comment
+# This is the only suppression mechanism: it exists so a document can show
+# a deliberately fabricated OID as a teaching counter-example (for
+# instance, a lesson demonstrating what an invented, uncited OID looks
+# like) without failing the citation check. An entry here shows up in a
+# diff; a marker matched inside running prose would not, so there is no
+# inline alternative.
+#
+# No entries are needed by this slice. Add one here, with a reason
 # explaining why it is a deliberate fabrication rather than an omission,
-# the day a later slice actually needs one.
+# the day a later slice actually needs one, for example:
+#
+#   1.3.6.1.4.1.9.9.999.1  # teaching counter-example in docs/02
