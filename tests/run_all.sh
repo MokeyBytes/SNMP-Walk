@@ -26,6 +26,13 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 LAB_SH="$REPO_ROOT/lab/lab.sh"
 
+# The python3 -m unittest tests.<module> invocations below name their
+# module as a package path relative to REPO_ROOT, so this script must
+# actually be running from there: invoked from anywhere else (a
+# contributor's own cwd, for example), the import fails before a single
+# test runs.
+cd "$REPO_ROOT" || exit 1
+
 FAILED_SUITES=()
 PASSED_SUITES=()
 
@@ -71,14 +78,35 @@ LAB_PORT=11165 run_shell_suite "test_use_cases_system.sh" "$SCRIPT_DIR/test_use_
 # Suites with no lab dependency at all.
 run_shell_suite "test_docs_core.sh"   "$SCRIPT_DIR/test_docs_core.sh"
 run_shell_suite "test_docs_switch.sh" "$SCRIPT_DIR/test_docs_switch.sh"
+run_shell_suite "test_lint.sh"        "$SCRIPT_DIR/test_lint.sh"
 run_python_suite "test_check_oid_citations.py" "tests.test_check_oid_citations"
 run_python_suite "test_check_links.py"         "tests.test_check_links"
+run_python_suite "test_scan_scope.py"          "tests.test_scan_scope"
+# check_external_urls.py itself makes real network calls and is never
+# wired into make check (decision 85); its own test suite is hermetic --
+# every test injects a fake fetch rather than touching the network -- so
+# it runs here like any other suite.
+run_python_suite "test_check_external_urls.py" "tests.test_check_external_urls"
 
 # Suites that expect a lab already running on LAB_HOST/LAB_PORT, rather
 # than starting one themselves (decision 75's own example of the failure
 # this script exists to avoid). Each gets a dedicated instance on its own
 # port, brought up here and torn down after, rather than reusing whatever
 # port an earlier self-managing suite happened to pick.
+#
+# Every suite that manages its own lab traps its teardown; this loop is
+# the one place a lab is started by run_all.sh itself, so it needs its
+# own trap too, or an interrupted `make test` (Ctrl-C mid-suite) leaves
+# the snmpsim responder it just started running as an orphan.
+DEDICATED_LAB_PORT=""
+_teardown_dedicated_lab() {
+    if [[ -n "$DEDICATED_LAB_PORT" ]]; then
+        LAB_PORT="$DEDICATED_LAB_PORT" "$LAB_SH" down >/dev/null 2>&1 || true
+        DEDICATED_LAB_PORT=""
+    fi
+}
+trap _teardown_dedicated_lab EXIT
+
 for entry in \
     "test_use_cases_interfaces.sh:shell:$SCRIPT_DIR/test_use_cases_interfaces.sh:11166" \
     "test_lib_python.py:python:tests.test_lib_python:11167"
@@ -94,6 +122,7 @@ do
         FAILED_SUITES+=("$name")
         continue
     fi
+    DEDICATED_LAB_PORT="$port"
 
     if [[ "$kind" == "shell" ]]; then
         LAB_HOST=127.0.0.1 LAB_PORT="$port" run_shell_suite "$name" "$target"
@@ -101,7 +130,7 @@ do
         LAB_HOST=127.0.0.1 LAB_PORT="$port" run_python_suite "$name" "$target"
     fi
 
-    LAB_PORT="$port" "$LAB_SH" down >/dev/null 2>&1 || true
+    _teardown_dedicated_lab
 done
 
 echo ""
