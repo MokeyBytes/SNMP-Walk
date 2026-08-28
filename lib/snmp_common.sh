@@ -17,6 +17,12 @@
 #        snmp_probe_mib AGENT BASE_OID
 #   4. Error translation
 #        snmp_translate_error TEXT   then   snmp_explain_error CODE
+#   5. A bulk walk, normalised the same way lib/snmpaudit/backends/
+#      subprocess_backend.py's SubprocessBackend normalises the same
+#      request (decision 71), so a script written once against this rule
+#      and a script written once against that one produce identical
+#      values from the same agent
+#        snmp_walk AGENT BASE_OID
 #
 # Deliberately does not set shell options (set -e, set -u, ...): a sourced
 # library changing its caller's shell options out from under it is a worse
@@ -664,4 +670,175 @@ snmp_explain_error() {
                  "best source of truth here."
             ;;
     esac
+}
+
+# ---------------------------------------------------------------------------
+# 5. A bulk walk, normalised (decision 71)
+# ---------------------------------------------------------------------------
+#
+# Before this, the rule for turning snmpbulkwalk's own -Oqnet rendering
+# into a plain value existed as three separate hand-written copies: this
+# library had none at all, and two scripts each carried their own,
+# scripts/port-audit.sh's the newer of the two but still missing two
+# fixes lib/snmpaudit/backends/subprocess_backend.py's SubprocessBackend
+# had already picked up (decision 64's end-of-view/repeated-OID
+# fabrication, decision 65's hex-octet decoding). snmp_walk is that rule's
+# one home for every bash script in this repository, built to normalise
+# exactly the way SubprocessBackend.walk does for the same request, so
+# the claim that the two languages agree is true by construction.
+
+_snmp_looks_like_hex_octets() {
+    # $1: the text between snmpbulkwalk's own quotes, unstripped. True
+    # only for a genuine hex dump, mirroring
+    # subprocess_backend.py's _looks_like_hex_octets (decision 65): net-snmp
+    # prints a trailing space after every octet of a real hex dump,
+    # including the last, which a printable string that merely looks like
+    # hex (the two-character hardware revision "A0", for instance) does
+    # not, so token shape alone can't tell the two apart.
+    local text="$1" token
+    case "$text" in
+        *" ") ;;
+        *) return 1 ;;
+    esac
+    for token in $text; do
+        case "$token" in
+            [0-9A-Fa-f][0-9A-Fa-f]) ;;
+            *) return 1 ;;
+        esac
+    done
+    return 0
+}
+
+_snmp_render_hex_octets() {
+    # $1: hex-octet text already confirmed by _snmp_looks_like_hex_octets
+    # above. Mirrors backends/__init__.py's render_octets (decision 58),
+    # the one rendering both Python backends use for an OctetString:
+    # decoded ASCII when every byte is printable (0x20-0x7e), colon-
+    # separated lowercase hex otherwise. Called with the same bytes, this
+    # and render_octets now produce the same string.
+    # Two passes rather than one: byte 0x00 is a legitimate hex-dump
+    # octet (a MAC address never contains one, but this function is
+    # general), and building an ASCII accumulator through a command
+    # substitution that a NUL byte ever touches makes bash warn on
+    # stderr, even on a byte that all_printable will discard unused.
+    # Deciding printability first means the ASCII pass, when it runs at
+    # all, only ever sees bytes already confirmed printable.
+    local text="$1" token dec all_printable=1 ascii_out="" hex_out=""
+    for token in $text; do
+        dec=$((16#$token))
+        if [[ "$dec" -lt 32 || "$dec" -gt 126 ]]; then
+            all_printable=0
+        fi
+        hex_out="${hex_out:+$hex_out:}$(printf '%02x' "$dec")"
+    done
+    if [[ "$all_printable" -eq 1 ]]; then
+        for token in $text; do
+            ascii_out="${ascii_out}$(printf '%b' "\\x$token")"
+        done
+        printf '%s' "$ascii_out"
+    else
+        printf '%s' "$hex_out"
+    fi
+}
+
+# A caller-facing output, read by the script that calls snmp_walk after a
+# failure, never read inside this file itself, which is what the disable
+# below is for (an unused-variable false positive).
+# shellcheck disable=SC2034
+SNMP_WALK_LAST_ERROR=""
+
+snmp_walk() {
+    # $1: AGENT (host:port). $2: the OID prefix to walk. Uses SNMP_ARGS
+    # (built by snmp_build_args) for credentials, so call that first.
+    # Prints "<oid>\t<value>" to stdout, one line per strict descendant of
+    # $2 the agent returns, in walk order: <oid> is the full dotted-decimal
+    # identifier with no leading dot (a caller wanting only the instance
+    # suffix strips "$2." itself, the same way
+    # lib/snmpaudit's callers strip it from a returned Row.oid), <value>
+    # is normalised the same way SubprocessBackend.walk normalises the
+    # same -Oqnet rendering: the surrounding quotes stripped from a quoted
+    # OctetString, its hex-octet fallback decoded through
+    # _snmp_render_hex_octets above when it's a genuine hex dump rather
+    # than a printable string that merely looks like one (decision 65),
+    # and the leading dot stripped from an OID-valued RowPointer.
+    #
+    # Rejects a walk-past-the-end fabrication two ways (decision 59,
+    # decision 64): an identifier that is not a strict descendant of $2 at
+    # all, and, for the one shape that check alone misses (the walk
+    # running off the end of the whole tree partway through a column that
+    # does have data, where snmpbulkwalk repeats the last real row's OID
+    # alongside its end-of-view message), that end-of-view message text or
+    # a row repeating the immediately preceding OID.
+    #
+    # Status 0 on success (including a genuinely empty result: zero rows
+    # is not a failure). Status 1 if snmpbulkwalk itself failed to run at
+    # all (unreachable agent, rejected credential, ...); nothing is
+    # printed to stdout, and SNMP_WALK_LAST_ERROR carries the raw text a
+    # caller can hand to snmp_translate_error.
+    #
+    # SNMP_WALK_TIMEOUT/SNMP_WALK_RETRIES (default 2/1, matching
+    # lib/snmpaudit's SubprocessBackend) bound how long an unreachable
+    # agent takes to fail: net-snmp's own per-call defaults compound
+    # across retries into a wait long enough that a caller checking for
+    # this failure would still be waiting for it.
+    local agent="$1" base="$2"
+    local output status err_file err_text
+    local line oid_with_dot oid_token value inner last_oid=""
+
+    err_file="$(mktemp "${TMPDIR:-/tmp}/snmp_walk.XXXXXX" 2>/dev/null)"
+    if [[ -z "$err_file" ]]; then
+        SNMP_WALK_LAST_ERROR="snmp_walk: could not create a temporary file for stderr capture"
+        return 1
+    fi
+    output="$(snmpbulkwalk "${SNMP_ARGS[@]}" \
+        -t "${SNMP_WALK_TIMEOUT:-2}" -r "${SNMP_WALK_RETRIES:-1}" \
+        -Oqnet "$agent" "$base" 2>"$err_file")"
+    status=$?
+    err_text="$(cat "$err_file" 2>/dev/null)"
+    rm -f "$err_file"
+
+    if [[ "$status" -ne 0 ]]; then
+        SNMP_WALK_LAST_ERROR="${err_text:-$output}"
+        return 1
+    fi
+    # shellcheck disable=SC2034  # caller-facing; see the declaration above
+    SNMP_WALK_LAST_ERROR=""
+    [[ -z "$output" ]] && return 0
+
+    printf '%s\n' "$output" | while IFS= read -r line; do
+        [[ -z "$line" ]] && continue
+        case "$line" in
+            *"No Such Instance"* | *"No Such Object"*) continue ;;
+        esac
+        oid_with_dot="${line%% *}"
+        oid_token="${oid_with_dot#.}"
+        case "$oid_token" in
+            "$base".*) ;;
+            *) continue ;;
+        esac
+        value="${line#"$oid_with_dot" }"
+        case "$value" in
+            *"No more variables left in this MIB View"*) continue ;;
+        esac
+        if [[ "$oid_token" == "$last_oid" ]]; then
+            continue
+        fi
+        case "$value" in
+            \"*\")
+                inner="${value#\"}"
+                inner="${inner%\"}"
+                if _snmp_looks_like_hex_octets "$inner"; then
+                    value="$(_snmp_render_hex_octets "$inner")"
+                else
+                    value="$inner"
+                fi
+                ;;
+            .[0-9]*)
+                value="${value#.}"
+                ;;
+        esac
+        printf '%s\t%s\n' "$oid_token" "$value"
+        last_oid="$oid_token"
+    done
+    return 0
 }
