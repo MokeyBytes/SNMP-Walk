@@ -83,12 +83,33 @@ fi
 
 # ---------------------------------------------------------------------------
 # 2. Stock python3 / pip per release (docs/09's own table, lines ~57-61).
-#    Checked against /usr/bin/python3 explicitly, not whatever "python3"
-#    PATH resolves to by the time this script runs: ci-entrypoint.sh and
-#    as-ci.sh both put a parallel python3.12 ahead of it on PATH, which is
-#    the documented workaround, not the stock interpreter the table
-#    describes.
+#    Read from the facts ci-entrypoint.sh captured before it installed
+#    anything, not re-probed here: by the time this script runs,
+#    ci-entrypoint.sh has already installed python3.12, which on at least
+#    one image (ubi8) leaves /usr/bin/python3 itself resolving to that
+#    just-installed interpreter rather than the image's own stock one, so
+#    a live probe at this point would compare the document against a
+#    filesystem this pipeline already changed. Falls back to a live probe,
+#    noting the caveat, only when no caller supplied that snapshot (a
+#    direct run of this script outside ci-entrypoint.sh, for instance).
 # ---------------------------------------------------------------------------
+STOCK_FACTS="$REPO_ROOT/.stock-python-facts.env"
+if [[ -f "$STOCK_FACTS" ]]; then
+    # shellcheck source=/dev/null
+    . "$STOCK_FACTS"
+else
+    note "no $STOCK_FACTS snapshot found; probing /usr/bin/python3 live, which may already reflect a package this pipeline installed"
+    if [[ -x /usr/bin/python3 ]]; then
+        STOCK_PYTHON3_VERSION="$(/usr/bin/python3 --version 2>&1 | awk '{print $2}')"
+    else
+        STOCK_PYTHON3_VERSION="absent"
+    fi
+    if [[ -x /usr/bin/python3 ]] && /usr/bin/python3 -m pip --version >/dev/null 2>&1; then
+        STOCK_PIP_PRESENT="present"
+    else
+        STOCK_PIP_PRESENT="absent"
+    fi
+fi
 # The net-snmp table and this python/pip table both start their "RHEL N"
 # rows identically, so a plain doc_row_cell call would match the earlier
 # net-snmp table's row instead. Scoped past this table's own heading
@@ -123,26 +144,16 @@ fi
 if [[ -z "$doc_stock_python" ]]; then
     fail "docs/09 has no stock-python3/pip table row for RHEL $RHEL_MAJOR to check"
 else
-    if [[ -x /usr/bin/python3 ]]; then
-        live_stock_python="$(/usr/bin/python3 --version 2>&1 | awk '{print $2}')"
-    else
-        live_stock_python="absent"
-    fi
-    if [[ "$doc_stock_python" == "$live_stock_python" ]]; then
+    if [[ "$doc_stock_python" == "$STOCK_PYTHON3_VERSION" ]]; then
         ok "stock python3 for RHEL $RHEL_MAJOR: docs/09 says '$doc_stock_python', matches this host"
     else
-        fail "docs/09 says stock python3 on RHEL $RHEL_MAJOR is '$doc_stock_python'; this host's /usr/bin/python3 reports '$live_stock_python'"
+        fail "docs/09 says stock python3 on RHEL $RHEL_MAJOR is '$doc_stock_python'; this host's /usr/bin/python3 reports '$STOCK_PYTHON3_VERSION'"
     fi
 
-    if [[ -x /usr/bin/python3 ]] && /usr/bin/python3 -m pip --version >/dev/null 2>&1; then
-        live_stock_pip="present"
-    else
-        live_stock_pip="absent"
-    fi
-    if [[ "$doc_stock_pip" == "$live_stock_pip" ]]; then
+    if [[ "$doc_stock_pip" == "$STOCK_PIP_PRESENT" ]]; then
         ok "stock pip for RHEL $RHEL_MAJOR: docs/09 says '$doc_stock_pip', matches this host"
     else
-        fail "docs/09 says stock pip on RHEL $RHEL_MAJOR is '$doc_stock_pip'; this host's /usr/bin/python3 -m pip is '$live_stock_pip'"
+        fail "docs/09 says stock pip on RHEL $RHEL_MAJOR is '$doc_stock_pip'; this host's /usr/bin/python3 -m pip is '$STOCK_PIP_PRESENT'"
     fi
 fi
 

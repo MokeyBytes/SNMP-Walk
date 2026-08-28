@@ -35,6 +35,23 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WORK_DIR="/home/ci/checkout"
 
+# The stock python3/pip facts docs/09-installing-on-rhel.md publishes
+# (P2) describe this image before anything below installs a package, and
+# installing python3.12 can itself put a python3 symlink on PATH ahead of
+# the image's own -- observed directly on ubi8, where /usr/bin/python3
+# resolves to the just-installed 3.12 once python3.12 is in. Captured
+# here, first, before dnf touches anything, and handed to
+# verify-install-doc.sh later as a fact about this image, not re-derived
+# from a filesystem this script has since changed.
+STOCK_PYTHON3_VERSION="absent"
+if [[ -x /usr/bin/python3 ]]; then
+    STOCK_PYTHON3_VERSION="$(/usr/bin/python3 --version 2>&1 | awk '{print $2}')"
+fi
+STOCK_PIP_PRESENT="absent"
+if [[ -x /usr/bin/python3 ]] && /usr/bin/python3 -m pip --version >/dev/null 2>&1; then
+    STOCK_PIP_PRESENT="present"
+fi
+
 echo "=== installing packages ==="
 dnf -y install \
     net-snmp-utils \
@@ -69,6 +86,10 @@ echo "=== creating a non-root user and a scratch copy of the checkout it owns ==
 useradd -m ci
 mkdir -p "$WORK_DIR"
 cp -a /repo/. "$WORK_DIR/"
+{
+    printf 'STOCK_PYTHON3_VERSION=%s\n' "$STOCK_PYTHON3_VERSION"
+    printf 'STOCK_PIP_PRESENT=%s\n' "$STOCK_PIP_PRESENT"
+} > "$WORK_DIR/.stock-python-facts.env"
 chown -R ci:ci "$WORK_DIR"
 
 su - ci -c "bash '$SCRIPT_DIR/as-ci.sh' '$WORK_DIR'"
