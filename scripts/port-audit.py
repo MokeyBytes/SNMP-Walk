@@ -49,7 +49,6 @@ from lib.snmpaudit.credentials import CredentialsError, load_credentials
 # this file too). Named as MODULE.object for the probe/error messages.
 # ---------------------------------------------------------------------------
 
-IF_DESCR = "1.3.6.1.2.1.2.2.1.2"
 IF_TYPE = "1.3.6.1.2.1.2.2.1.3"
 IF_ADMIN_STATUS = "1.3.6.1.2.1.2.2.1.7"
 IF_OPER_STATUS = "1.3.6.1.2.1.2.2.1.8"
@@ -73,9 +72,11 @@ VLAN_TRUNK_PORT_DYNAMIC_STATUS = "1.3.6.1.4.1.9.9.46.1.6.1.1.14"  # CISCO-VTP-MI
 CDP_CACHE_DEVICE_ID = "1.3.6.1.4.1.9.9.23.1.2.1.1.6"  # CISCO-CDP-MIB
 CDP_CACHE_DEVICE_PORT = "1.3.6.1.4.1.9.9.23.1.2.1.1.7"  # CISCO-CDP-MIB
 
+LLDP_LOC_PORT_DESC = "1.0.8802.1.1.2.1.3.7.1.4"  # LLDP-MIB, probed only (see probe_table below)
 LLDP_REM_PORT_ID = "1.0.8802.1.1.2.1.4.1.1.7"  # LLDP-MIB
 LLDP_REM_SYS_NAME = "1.0.8802.1.1.2.1.4.1.1.9"  # LLDP-MIB
 
+PETH_MAIN_PSE_OPER_STATUS = "1.3.6.1.2.1.105.1.3.1.1.3"  # POWER-ETHERNET-MIB, probed only
 PETH_PSE_PORT_DETECTION_STATUS = "1.3.6.1.2.1.105.1.1.1.6"  # POWER-ETHERNET-MIB
 CPE_EXT_PSE_PORT_PWR_CONSUMPTION = "1.3.6.1.4.1.9.9.402.1.2.1.9"  # CISCO-POWER-ETHERNET-EXT-MIB
 CPE_EXT_PSE_PORT_ENT_PHY_INDEX = "1.3.6.1.4.1.9.9.402.1.2.1.11"  # CISCO-POWER-ETHERNET-EXT-MIB
@@ -145,21 +146,51 @@ class MibProbeResult:
     SUPPORTED = "supported"
     UNSUPPORTED = "unsupported"
     UNREACHABLE = "unreachable"
+    # A walk of a *neighbour-cache* table (CISCO-CDP-MIB's cdpCacheTable is
+    # the one case here with no always-populated alternative cited) coming
+    # back empty never distinguishes "not implemented" from "implemented,
+    # nothing discovered yet" (decision 72). INDETERMINATE names that third
+    # outcome honestly instead of collapsing it into UNSUPPORTED, which
+    # would tell an operator CDP is off on a switch where it's merely quiet.
+    INDETERMINATE = "indeterminate"
 
 
 def probe_table(backend, base_oid: str) -> str:
-    """Whether the agent implements anything under ``base_oid``: the
-    walk-based counterpart to ``lib/snmpaudit/mib_support.probe`` (which
-    needs one known instance) for a table where no instance is known ahead
-    of time. Mirrors ``lib/snmp_common.sh``'s ``snmp_probe_mib`` (decision
+    """Whether the agent implements anything under ``base_oid``, walking a
+    table whose population does not depend on anything outside the agent
+    itself (a local port table, a per-PSE status, ...), so an empty result
+    means "not implemented" and nothing else. The walk-based counterpart to
+    ``lib/snmpaudit/mib_support.probe`` (a targeted ``GET`` needing one
+    known instance) for a table where no single instance is known ahead of
+    time. Mirrors ``lib/snmp_common.sh``'s ``snmp_probe_mib`` (decision
     16): never conflate "the agent answered but has nothing here" with
-    "the agent didn't answer at all."
+    "the agent didn't answer at all." Do not point this at a table whose
+    rows depend on external discovery (a neighbour cache): use
+    ``probe_cache_table`` for that (decision 72).
     """
     try:
         rows = backend.walk(base_oid)
     except WalkError:
         return MibProbeResult.UNREACHABLE
     return MibProbeResult.SUPPORTED if rows else MibProbeResult.UNSUPPORTED
+
+
+def probe_cache_table(backend, base_oid: str) -> str:
+    """The same probe as ``probe_table``, for the one shape it must not be
+    used on: a neighbour-cache table (CISCO-CDP-MIB's ``cdpCacheTable``),
+    empty on a switch with nothing plugged into it yet regardless of
+    whether CDP is even enabled. No always-populated object is cited for
+    CISCO-CDP-MIB (unlike LLDP-MIB, which has ``lldpLocPortTable``, or
+    POWER-ETHERNET-MIB, which has ``pethMainPseOperStatus``), so an empty
+    result here reports MibProbeResult.INDETERMINATE rather than
+    UNSUPPORTED (decision 72): honest about what a zero-row walk can and
+    cannot prove, instead of a confident wrong answer.
+    """
+    try:
+        rows = backend.walk(base_oid)
+    except WalkError:
+        return MibProbeResult.UNREACHABLE
+    return MibProbeResult.SUPPORTED if rows else MibProbeResult.INDETERMINATE
 
 
 def report_mib_support(backend, out) -> dict[str, str]:
@@ -171,21 +202,31 @@ def report_mib_support(backend, out) -> dict[str, str]:
     and reporting it unsupported here is the honest alternative to a
     script that silently assumed a MIB was present because a published
     support list said so.
+
+    LLDP-MIB and POWER-ETHERNET-MIB are each probed through an
+    always-populated object from their *local* side (``lldpLocPortDesc``,
+    ``pethMainPseOperStatus``) rather than the neighbour-dependent or
+    per-port objects this audit actually reads: a switch with LLDP running
+    and no neighbour yet, or PoE hardware with nothing drawing power, must
+    still report supported, not unsupported (decision 72). CISCO-CDP-MIB
+    has no such object cited, so it goes through ``probe_cache_table``
+    instead and can report ``indeterminate``.
     """
     checks = (
-        ("BRIDGE-MIB", DOT1D_BASE_PORT_IF_INDEX),
-        ("EtherLike-MIB", DOT3_STATS_DUPLEX_STATUS),
-        ("Q-BRIDGE-MIB", DOT1Q_VLAN_STATIC_NAME),
-        ("CISCO-VLAN-MEMBERSHIP-MIB", VM_VLAN),
-        ("CISCO-VTP-MIB", VLAN_TRUNK_PORT_NATIVE_VLAN),
-        ("CISCO-CDP-MIB", CDP_CACHE_DEVICE_ID),
-        ("LLDP-MIB", LLDP_REM_SYS_NAME),
-        ("POWER-ETHERNET-MIB", PETH_PSE_PORT_DETECTION_STATUS),
-        ("CISCO-POWER-ETHERNET-EXT-MIB", CPE_EXT_PSE_PORT_ENT_PHY_INDEX),
+        (probe_table, "BRIDGE-MIB", DOT1D_BASE_PORT_IF_INDEX),
+        (probe_table, "EtherLike-MIB", DOT3_STATS_DUPLEX_STATUS),
+        (probe_table, "Q-BRIDGE-MIB", DOT1Q_VLAN_STATIC_NAME),
+        (probe_table, "CISCO-VLAN-MEMBERSHIP-MIB", VM_VLAN),
+        (probe_table, "CISCO-VTP-MIB", VLAN_TRUNK_PORT_NATIVE_VLAN),
+        (probe_cache_table, "CISCO-CDP-MIB", CDP_CACHE_DEVICE_ID),
+        (probe_table, "LLDP-MIB", LLDP_LOC_PORT_DESC),
+        (probe_table, "POWER-ETHERNET-MIB", PETH_MAIN_PSE_OPER_STATUS),
+        (probe_table, "CISCO-POWER-ETHERNET-EXT-MIB", CPE_EXT_PSE_PORT_ENT_PHY_INDEX),
+        (probe_table, "ENTITY-MIB", ENT_ALIAS_MAPPING_IDENTIFIER),
     )
     results: dict[str, str] = {}
-    for name, base_oid in checks:
-        outcome = probe_table(backend, base_oid)
+    for probe_fn, name, base_oid in checks:
+        outcome = probe_fn(backend, base_oid)
         results[name] = outcome
         print(f"{name}: {outcome}", file=out)
     return results
@@ -252,6 +293,18 @@ def lldp_neighbors_by_ifindex(
     equals dot1dBasePort, per LLDP-MIB's own ``LldpPortNumber`` textual
     convention, not ifIndex, so it goes through the same
     ``bridge_port_to_ifindex`` translation table 1 built.
+
+    The multi-neighbour rule: a local port can have more than one
+    ``lldpRemIndex`` (a hub between the switch and several LLDP speakers,
+    for instance), and this dict has room for exactly one neighbour per
+    ifIndex. The last row the walk visits for a given local port number
+    wins, which for this table means the highest ``lldpRemIndex``, because
+    dict assignment inside the loop below overwrites rather than merges.
+    ``scripts/port-audit.sh``'s ``_pa_lookup`` keeps the same rule
+    deliberately, for the same reason it needs one here: two scripts
+    silently picking different neighbours for the same over-subscribed
+    port would be exactly the kind of disagreement this slice's own
+    cross-language check exists to catch.
     """
     sys_names: dict[str, str] = {}
     for row in backend.walk(LLDP_REM_SYS_NAME):
@@ -280,6 +333,10 @@ def cdp_neighbors_by_ifindex(backend) -> dict[str, tuple[str, str]]:
     (CISCO-CDP-MIB), so the first component of cdpCacheTable's own
     instance OID (``cdpCacheIfIndex.cdpCacheDeviceIndex``) is read as
     ifIndex with no further translation, decoded rather than fetched.
+
+    Same multi-neighbour rule as ``lldp_neighbors_by_ifindex`` above: the
+    highest ``cdpCacheDeviceIndex`` on a port wins, because dict
+    assignment overwrites during the walk.
     """
     device_ids: dict[str, str] = {}
     for row in backend.walk(CDP_CACHE_DEVICE_ID):
@@ -454,7 +511,12 @@ def audit(backend, out=sys.stdout, err=sys.stderr) -> None:
     )
     cdp_neighbors = (
         cdp_neighbors_by_ifindex(backend)
-        if mib_support["CISCO-CDP-MIB"] == MibProbeResult.SUPPORTED
+        # SUPPORTED and INDETERMINATE both attempt the walk (decision 72):
+        # an INDETERMINATE probe means "cannot tell disabled from quiet,"
+        # not "definitely nothing there," and the walk itself is what
+        # actually finds out. A genuinely unsupported table just walks
+        # empty either way, so trying costs nothing.
+        if mib_support["CISCO-CDP-MIB"] in (MibProbeResult.SUPPORTED, MibProbeResult.INDETERMINATE)
         else {}
     )
 
@@ -469,6 +531,11 @@ def audit(backend, out=sys.stdout, err=sys.stderr) -> None:
         poe_by_ifindex(backend, poe_status_labels)
         if mib_support["POWER-ETHERNET-MIB"] == MibProbeResult.SUPPORTED
         and mib_support["CISCO-POWER-ETHERNET-EXT-MIB"] == MibProbeResult.SUPPORTED
+        # ENTITY-MIB closes mapping 3's last join (entAliasMappingIdentifier
+        # -> ifIndex); without it poe_ifindex_map can't place a single
+        # reading, so a broken chain here must show as -, not as PoE data
+        # silently going missing.
+        and mib_support["ENTITY-MIB"] == MibProbeResult.SUPPORTED
         else {}
     )
 
@@ -499,20 +566,23 @@ def audit(backend, out=sys.stdout, err=sys.stderr) -> None:
             name, port, source = ABSENT, ABSENT, ABSENT
         fields["neighbor"] = name
         fields["neighborPort"] = port
-        # LLDP and CDP can (and in this fixture, on the shared uplinks,
-        # do) name the same neighbour, which would otherwise let a broken
-        # LLDP-side mapping (2) hide behind a still-correct CDP fallback
-        # in this column alone. Naming which protocol actually answered
-        # keeps that mapping visible and testable, and is genuinely
-        # useful to a reader too: LLDP and CDP disagreeing is itself a
-        # signal worth seeing on mixed-vendor gear.
+        # Why this column exists: docs/10-port-audit.md, "Why
+        # neighborSource exists".
         fields["neighborSource"] = source
 
         poe_status, poe_draw = poe.get(ifindex, (ABSENT, ABSENT))
         fields["poeStatus"] = poe_status
         fields["poeDrawMw"] = poe_draw
 
-        fields["macCount"] = str(mac_counts.get(ifindex, 0))
+        # 0 and "-" mean different things (docstring above, "A field with
+        # no value"): 0 is a port BRIDGE-MIB confirmed learned nothing,
+        # "-" is a port this run never got to ask, because BRIDGE-MIB
+        # itself came back unsupported. Collapsing the two would make an
+        # unsupported MIB indistinguishable from a genuinely idle port.
+        if mib_support["BRIDGE-MIB"] == MibProbeResult.SUPPORTED:
+            fields["macCount"] = str(mac_counts.get(ifindex, 0))
+        else:
+            fields["macCount"] = ABSENT
 
         print(render_row(fields), file=out)
 

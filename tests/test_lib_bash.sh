@@ -42,6 +42,16 @@ AGENT="${LAB_HOST}:${LAB_PORT}"
 OID_SYS_DESCR="1.3.6.1.2.1.1.1.0"
 OID_IF_DESCR="1.3.6.1.2.1.2.2.1.2"
 OID_Q_BRIDGE_VLAN_STATIC_NAME="1.3.6.1.2.1.17.7.1.4.3.1.1"
+# The same three OIDs tests/test_lib_python.py's SubprocessBackend tests
+# use for decisions 59, 64 and 65, reused rather than re-picked: they are
+# the specific shapes each fix exists for (a walk past the end of the
+# tree, the lexicographically last populated column, a printable string
+# that merely looks like a hex dump), already proven to exercise them
+# against this exact lab fixture.
+OID_ENT_PHYSICAL_HARDWARE_REV="1.3.6.1.2.1.47.1.1.1.1.8"
+OID_CSW_SWITCH_MAC_ADDRESS="1.3.6.1.4.1.9.9.500.1.2.1.1.7"
+OID_PAST_END_OF_TREE="1.3.6.1.4.1.9.9.500.1.2.1.1.7.9999"
+OID_ENT_ALIAS_MAPPING_IDENTIFIER="1.3.6.1.2.1.47.1.3.2.1.2"
 
 FAILURES=0
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/test_lib_bash.XXXXXX")"
@@ -672,6 +682,114 @@ if [[ "$probe_output" == "denied" && "$probe_status" -eq 3 ]]; then
     pass "snmp_probe_mib reports an authorizationError response as 'denied' (3), not 'unreachable'"
 else
     fail "an authorizationError response returned '$probe_output' (status $probe_status), expected 'denied' (3)"
+fi
+
+echo "=== snmp_walk returns every row of an ordinary table, normalised (decision 71) ==="
+walk_output="$(snmp_walk "$AGENT" "$OID_IF_DESCR")"
+walk_status=$?
+walk_rows="$(printf '%s\n' "$walk_output" | grep -c .)"
+if [[ "$walk_status" -eq 0 && "$walk_rows" -eq 22 ]]; then
+    pass "snmp_walk returned all 22 ifDescr rows with status 0"
+else
+    fail "snmp_walk on ifDescr returned $walk_rows row(s) (status $walk_status), expected 22 rows (status 0)"
+fi
+first_row="$(printf '%s\n' "$walk_output" | head -1)"
+if [[ "$first_row" == "${OID_IF_DESCR}.1"$'\t'"GigabitEthernet1/0/1" ]]; then
+    pass "snmp_walk's first row is the full OID (no leading dot) and the unquoted value, tab-separated"
+else
+    fail "snmp_walk's first ifDescr row was '$first_row', expected '${OID_IF_DESCR}.1<TAB>GigabitEthernet1/0/1'"
+fi
+
+echo "=== snmp_walk rejects a walk past the end of the tree (decision 59) ==="
+walk_output="$(snmp_walk "$AGENT" "$OID_PAST_END_OF_TREE")"
+walk_status=$?
+if [[ "$walk_status" -eq 0 && -z "$walk_output" ]]; then
+    pass "snmp_walk past the end of the tree returns zero rows with status 0 (empty is not a failure)"
+else
+    fail "snmp_walk past the end of the tree returned '$walk_output' (status $walk_status), expected empty output and status 0"
+fi
+
+echo "=== snmp_walk filters the fabricated row on the lexicographically last populated column (decision 64) ==="
+# Real net-snmp output, ten lines, two real rows (mirrors
+# tests/test_lib_python.py's identical assertion against
+# SubprocessBackend.walk on the same OID): this is where decision 64's
+# defect actually lived, not on an empty subtree, which only exercises
+# decision 59's simpler check.
+walk_output="$(snmp_walk "$AGENT" "$OID_CSW_SWITCH_MAC_ADDRESS")"
+expected_walk_output="$(printf '%s\t%s\n%s\t%s' \
+    "${OID_CSW_SWITCH_MAC_ADDRESS}.1000" "00:1a:6d:aa:bb:00" \
+    "${OID_CSW_SWITCH_MAC_ADDRESS}.2000" "00:1a:6d:aa:cc:00")"
+if [[ "$walk_output" == "$expected_walk_output" ]]; then
+    pass "snmp_walk returns exactly the two real rows, the fabricated end-of-view row filtered out"
+else
+    fail "snmp_walk on the last populated column returned:"$'\n'"$walk_output"$'\n'"expected:"$'\n'"$expected_walk_output"
+fi
+
+echo "=== snmp_walk does not lower-case a printable string that merely looks like a hex dump (decision 65) ==="
+walk_output="$(snmp_walk "$AGENT" "$OID_ENT_PHYSICAL_HARDWARE_REV")"
+rev_1001="$(printf '%s\n' "$walk_output" | awk -F'\t' -v k="${OID_ENT_PHYSICAL_HARDWARE_REV}.1001" '$1==k {print $2}')"
+if [[ "$rev_1001" == "A0" ]]; then
+    pass "entPhysicalHardwareRev.1001 came back as 'A0', not lower-cased as though it were a genuine hex dump"
+else
+    fail "entPhysicalHardwareRev.1001 came back as '$rev_1001', expected 'A0'"
+fi
+
+echo "=== snmp_walk strips the leading dot from an OID-valued RowPointer ==="
+walk_output="$(snmp_walk "$AGENT" "$OID_ENT_ALIAS_MAPPING_IDENTIFIER")"
+first_value="$(printf '%s\n' "$walk_output" | head -1 | awk -F'\t' '{print $2}')"
+case "$first_value" in
+    .*) fail "entAliasMappingIdentifier's first value '$first_value' still carries its leading dot" ;;
+    1.3.6.1.2.1.2.2.1.1.*) pass "entAliasMappingIdentifier's RowPointer value '$first_value' has its leading dot stripped" ;;
+    *) fail "entAliasMappingIdentifier's first value was '$first_value', not the expected ifIndex RowPointer shape" ;;
+esac
+
+echo "=== snmp_walk's rendering matches SubprocessBackend.walk's rendering for the same request (decision 71) ==="
+# The claim decision 71 exists to make true by construction rather than
+# by inspection, checked directly: the same OID, against the same lab,
+# through both languages' walk, must render identically. Covers both the
+# hex-decode path (the MAC-address OID above) and the plain quoted-string
+# path (ifDescr) in one pass.
+BASH_PARITY_OUT="$WORK_DIR/bash_parity.tsv"
+{
+    snmp_walk "$AGENT" "$OID_CSW_SWITCH_MAC_ADDRESS"
+    snmp_walk "$AGENT" "$OID_IF_DESCR"
+} > "$BASH_PARITY_OUT"
+PY_PARITY_OUT="$WORK_DIR/py_parity.tsv"
+if python3 - "$REPO_ROOT" "$LAB_HOST" "$LAB_PORT" "$OID_CSW_SWITCH_MAC_ADDRESS" "$OID_IF_DESCR" > "$PY_PARITY_OUT" <<'PYEOF'
+import sys
+
+repo_root, host, port, mac_oid, ifdescr_oid = sys.argv[1:]
+sys.path.insert(0, repo_root)
+
+from lib.snmpaudit.backends.subprocess_backend import SubprocessBackend
+from lib.snmpaudit.credentials import Credentials
+
+creds = Credentials(version="v2c", community="public")
+backend = SubprocessBackend(host, int(port), creds)
+for oid in (mac_oid, ifdescr_oid):
+    for row in backend.walk(oid):
+        print(f"{row.oid}\t{row.value}")
+PYEOF
+then
+    if diff -u "$PY_PARITY_OUT" "$BASH_PARITY_OUT" > "$WORK_DIR/parity_diff.txt"; then
+        pass "snmp_walk and SubprocessBackend.walk render the same two requests identically"
+    else
+        fail "snmp_walk and SubprocessBackend.walk disagree: $(cat "$WORK_DIR/parity_diff.txt")"
+    fi
+else
+    fail "the Python side of the parity check did not run cleanly"
+fi
+
+echo "=== snmp_walk against an unreachable agent fails, rather than a header-only false success ==="
+# Regression guard for the bug this round's own build found: "if !
+# snmp_walk ...; then status=\$?" reads \$0 (negation's own status), not
+# snmp_walk's real one, and reported success on every failure.
+snmp_walk "127.0.0.1:19999" "$OID_IF_DESCR" > "$WORK_DIR/unreachable_walk.tsv"
+walk_status=$?
+if [[ "$walk_status" -ne 0 && ! -s "$WORK_DIR/unreachable_walk.tsv" && -n "$SNMP_WALK_LAST_ERROR" ]]; then
+    pass "snmp_walk against an unreachable agent returns nonzero, prints nothing, and sets SNMP_WALK_LAST_ERROR"
+else
+    fail "snmp_walk against an unreachable agent: status=$walk_status, output=$(cat "$WORK_DIR/unreachable_walk.tsv"), SNMP_WALK_LAST_ERROR='$SNMP_WALK_LAST_ERROR'"
 fi
 
 echo "=== lab down ==="

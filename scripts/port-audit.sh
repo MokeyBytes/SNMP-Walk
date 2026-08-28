@@ -17,7 +17,12 @@
 # in prose, including why this file resolves three index mappings
 # explicitly and separately rather than assuming any of them equals
 # ifIndex, and decision 47 on the four objects it must never fetch as a
-# column because their own MIBs declare them not-accessible.
+# column because their own MIBs declare them not-accessible. Every walk
+# this file does goes through lib/snmp_common.sh's snmp_walk (decision
+# 71), which normalises a -Oqnet row the same way
+# lib/snmpaudit/backends/subprocess_backend.py's SubprocessBackend
+# normalises the same request, so the claim that the two languages agree
+# is true by construction rather than by inspection.
 #
 # Targets bash 3.2 as well as bash 4+ (no associative arrays): every
 # per-port mapping this script builds (bridge port -> ifIndex, MAC counts,
@@ -95,9 +100,11 @@ OID_VLAN_TRUNK_PORT_DYNAMIC_STATUS="1.3.6.1.4.1.9.9.46.1.6.1.1.14"  # CISCO-VTP-
 OID_CDP_CACHE_DEVICE_ID="1.3.6.1.4.1.9.9.23.1.2.1.1.6"          # CISCO-CDP-MIB
 OID_CDP_CACHE_DEVICE_PORT="1.3.6.1.4.1.9.9.23.1.2.1.1.7"        # CISCO-CDP-MIB
 
+OID_LLDP_LOC_PORT_DESC="1.0.8802.1.1.2.1.3.7.1.4"               # LLDP-MIB, probed only
 OID_LLDP_REM_PORT_ID="1.0.8802.1.1.2.1.4.1.1.7"                 # LLDP-MIB
 OID_LLDP_REM_SYS_NAME="1.0.8802.1.1.2.1.4.1.1.9"                # LLDP-MIB
 
+OID_PETH_MAIN_PSE_OPER_STATUS="1.3.6.1.2.1.105.1.3.1.1.3"       # POWER-ETHERNET-MIB, probed only
 OID_PETH_PSE_PORT_DETECTION_STATUS="1.3.6.1.2.1.105.1.1.1.6"    # POWER-ETHERNET-MIB
 OID_CPE_EXT_PSE_PORT_PWR_CONSUMPTION="1.3.6.1.4.1.9.9.402.1.2.1.9"   # CISCO-POWER-ETHERNET-EXT-MIB
 OID_CPE_EXT_PSE_PORT_ENT_PHY_INDEX="1.3.6.1.4.1.9.9.402.1.2.1.11"    # CISCO-POWER-ETHERNET-EXT-MIB
@@ -109,49 +116,54 @@ IF_TYPE_IEEE8023AD_LAG="161"
 
 # ---------------------------------------------------------------------------
 # _pa_walk BASE_OID: prints "<suffix>\t<value>" for every strict
-# descendant of BASE_OID the agent returns (decision 52, decision 59: a
-# walk past the end of the agent's tree is filtered, never printed as
-# data), normalised the same way
-# lib/snmpaudit/backends/subprocess_backend.py's SubprocessBackend does
-# for the same -Oqnet output: the surrounding quotes are stripped from a
-# quoted string, and the leading dot is stripped from an OID-valued
-# RowPointer. This script never prints a binary OctetString column (no
-# raw MAC address, no VLAN bitmap), so unlike the Python toolkit it does
-# not need render_octets' hex-fallback path; every quoted value this
-# audit actually reads is printable text.
+# descendant of BASE_OID the agent returns. All the actual walking and
+# normalising is lib/snmp_common.sh's snmp_walk (decision 71); this is a
+# thin reshaping wrapper that turns snmp_walk's full OID into the instance
+# suffix every caller below actually wants, the same way
+# scripts/port-audit.py's own _suffix() reshapes a Row.oid. On failure
+# (SNMP_WALK_LAST_ERROR is not the agent-implements-nothing-here case,
+# that's snmp_probe_mib's job below, but an outright failure to talk to
+# it at all) it prints nothing and returns snmp_walk's own nonzero status,
+# so a caller that checks it, rather than piping straight past it, can
+# tell "the agent said nothing exists here" from "nothing came back at
+# all" (decision 16's distinction, here for a walk instead of a probe).
 # ---------------------------------------------------------------------------
 
 _pa_walk() {
-    local base="$1" line oid_with_dot oid_token value
-    snmpbulkwalk "${SNMP_ARGS[@]}" -Oqnet "$AGENT" "$base" 2>/dev/null |
-        while IFS= read -r line; do
-            [[ -z "$line" ]] && continue
-            case "$line" in
-                *"No Such Instance"* | *"No Such Object"*) continue ;;
-            esac
-            oid_with_dot="${line%% *}"
-            oid_token="${oid_with_dot#.}"
-            case "$oid_token" in
-                "$base".*) ;;
-                *) continue ;;
-            esac
-            value="${line#"$oid_with_dot" }"
-            case "$value" in
-                \"*\") value="${value#\"}"; value="${value%\"}" ;;
-            esac
-            case "$value" in
-                .[0-9]*) value="${value#.}" ;;
-            esac
-            printf '%s\t%s\n' "${oid_token#"$base".}" "$value"
-        done
+    local base="$1" outfile status oid value
+    outfile="$WORK_DIR/.pa_walk_scratch.tsv"
+    # Not "if ! snmp_walk ...; then": that negation also rewrites $? for
+    # anything read inside the branch (bash reports 0 there whenever the
+    # negated command failed), so the real status has to be captured
+    # first, unnegated, or the caller sees a false success.
+    snmp_walk "$AGENT" "$base" > "$outfile"
+    status=$?
+    if [[ "$status" -ne 0 ]]; then
+        rm -f "$outfile"
+        return "$status"
+    fi
+    while IFS=$'\t' read -r oid value; do
+        printf '%s\t%s\n' "${oid#"$base".}" "$value"
+    done < "$outfile"
+    rm -f "$outfile"
+    return 0
 }
 
 # _pa_lookup FILE KEY: prints the value for KEY in a "key\tvalue" FILE, or
-# ABSENT if not found.
+# ABSENT if not found. The multi-match rule (decision, this round): when a
+# key appears more than once (the only case in practice is a local port
+# heard from more than one LLDP or CDP neighbour, WORK_DIR/lldp_neighbor.tsv
+# and cdp_neighbor.tsv are appended to in walk order), the LAST matching
+# row wins, not every matching row concatenated. That is the same rule
+# scripts/port-audit.py's dict-keyed maps already apply by construction
+# (a later assignment for the same key overwrites the earlier one), and
+# every _pa_lookup caller in this file, including the 1:1 tables where the
+# distinction never actually fires, goes through the one rule rather than
+# each caller guessing.
 _pa_lookup() {
     local file="$1" key="$2"
     awk -F'\t' -v k="$key" -v absent="$ABSENT" \
-        '$1 == k { print $2; found=1 } END { if (!found) print absent }' "$file"
+        '$1 == k { val=$2; found=1 } END { print (found ? val : absent) }' "$file"
 }
 
 # _pa_enum_label MODULE OBJECT VALUE: the label reference/enums.csv gives
@@ -173,16 +185,30 @@ _pa_enum_label() {
 # folded into "unreachable" here so this preamble reads identically to
 # scripts/port-audit.py's 3-state probe, which has no way to distinguish
 # that case from any other request failure.
+#
+# LLDP-MIB and POWER-ETHERNET-MIB are probed through an always-populated
+# object on their *local* side (lldpLocPortDesc, pethMainPseOperStatus),
+# not the neighbour-dependent or per-port objects this audit actually
+# reads: a switch running LLDP with no neighbour yet, or PoE hardware with
+# nothing drawing power, must still report supported, not unsupported
+# (decision 72). CISCO-CDP-MIB has no such object cited, only a neighbour
+# cache (cdpCacheTable), so it's probed with the "cache" kind below:
+# snmp_probe_mib's own "unsupported" (a genuinely empty walk; it cannot
+# see the difference between CDP disabled and CDP quiet) is relabelled
+# "indeterminate" here rather than trusted as a confident "no."
 # ---------------------------------------------------------------------------
 
 MIB_SUPPORT_FILE="$WORK_DIR/mib_support.tsv"
 
 _pa_probe() {
-    local name="$1" base_oid="$2" outcome status
+    local name="$1" base_oid="$2" kind="${3:-table}" outcome status
     outcome="$(snmp_probe_mib "$AGENT" "$base_oid")"
     status=$?
     if [[ "$status" -eq 3 ]]; then
         outcome="unreachable"
+    fi
+    if [[ "$kind" == "cache" && "$outcome" == "unsupported" ]]; then
+        outcome="indeterminate"
     fi
     printf '%s\t%s\n' "$name" "$outcome" >> "$MIB_SUPPORT_FILE"
     echo "${name}: ${outcome}" >&2
@@ -194,23 +220,48 @@ _pa_probe "EtherLike-MIB" "$OID_DOT3_STATS_DUPLEX_STATUS"
 _pa_probe "Q-BRIDGE-MIB" "$OID_DOT1Q_VLAN_STATIC_NAME"
 _pa_probe "CISCO-VLAN-MEMBERSHIP-MIB" "$OID_VM_VLAN"
 _pa_probe "CISCO-VTP-MIB" "$OID_VLAN_TRUNK_PORT_NATIVE_VLAN"
-_pa_probe "CISCO-CDP-MIB" "$OID_CDP_CACHE_DEVICE_ID"
-_pa_probe "LLDP-MIB" "$OID_LLDP_REM_SYS_NAME"
-_pa_probe "POWER-ETHERNET-MIB" "$OID_PETH_PSE_PORT_DETECTION_STATUS"
+_pa_probe "CISCO-CDP-MIB" "$OID_CDP_CACHE_DEVICE_ID" cache
+_pa_probe "LLDP-MIB" "$OID_LLDP_LOC_PORT_DESC"
+_pa_probe "POWER-ETHERNET-MIB" "$OID_PETH_MAIN_PSE_OPER_STATUS"
 _pa_probe "CISCO-POWER-ETHERNET-EXT-MIB" "$OID_CPE_EXT_PSE_PORT_ENT_PHY_INDEX"
+_pa_probe "ENTITY-MIB" "$OID_ENT_ALIAS_MAPPING_IDENTIFIER"
 
 _pa_supported() {
     [[ "$(_pa_lookup "$MIB_SUPPORT_FILE" "$1")" == "supported" ]]
 }
 
+# supported OR indeterminate: worth attempting the real walk for (decision
+# 72). A genuinely unsupported table just walks empty either way, so
+# trying an indeterminate one costs nothing and might find real data.
+_pa_supported_or_indeterminate() {
+    local outcome
+    outcome="$(_pa_lookup "$MIB_SUPPORT_FILE" "$1")"
+    [[ "$outcome" == "supported" || "$outcome" == "indeterminate" ]]
+}
+
 # ---------------------------------------------------------------------------
 # The port list, and every ifTable/ifXTable/EtherLike-MIB column that
 # needs no index translation at all.
+#
+# ifType is walked with an explicit failure check, unlike every other walk
+# below: this is the one request an agent that never answers at all (wrong
+# address, dropped credential, down) fails on first, and unlike a MIB this
+# audit merely doesn't need, "cannot build the port list" is fatal. Without
+# this check the script printed a header-only table and exited 0; a reader
+# piping that into a spreadsheet reads it as "this switch has no ports,"
+# not "the audit never actually ran."
 # ---------------------------------------------------------------------------
 
+IFTYPE_FILE="$WORK_DIR/iftype.tsv"
+if ! _pa_walk "$OID_IF_TYPE" > "$IFTYPE_FILE"; then
+    diag_code="$(snmp_translate_error "$SNMP_WALK_LAST_ERROR")"
+    echo "port-audit.sh: $(snmp_explain_error "$diag_code")" >&2
+    exit 1
+fi
+
 PORTS_FILE="$WORK_DIR/ports.tsv"
-_pa_walk "$OID_IF_TYPE" | awk -F'\t' -v e="$IF_TYPE_ETHERNET_CSMACD" -v l="$IF_TYPE_IEEE8023AD_LAG" \
-    '$2==e || $2==l { print $1 }' | sort -n > "$PORTS_FILE"
+awk -F'\t' -v e="$IF_TYPE_ETHERNET_CSMACD" -v l="$IF_TYPE_IEEE8023AD_LAG" \
+    '$2==e || $2==l { print $1 }' "$IFTYPE_FILE" | sort -n > "$PORTS_FILE"
 
 IF_NAME_FILE="$WORK_DIR/ifname.tsv"; _pa_walk "$OID_IF_NAME" > "$IF_NAME_FILE"
 IF_ALIAS_FILE="$WORK_DIR/ifalias.tsv"; _pa_walk "$OID_IF_ALIAS" > "$IF_ALIAS_FILE"
@@ -254,9 +305,18 @@ else
     : > "$BRIDGE_MAP_FILE"
 fi
 
+# 0 and ABSENT mean different things (decision, this round): 0 is a port
+# BRIDGE-MIB confirmed learned nothing; ABSENT is a port this run never
+# got to ask, because BRIDGE-MIB itself came back unsupported. Collapsing
+# the two, as this used to, made an unsupported MIB indistinguishable
+# from a genuinely idle port.
 _pa_mac_count() {
-    local count
-    count="$(_pa_lookup "$MAC_COUNTS_FILE" "$1")"
+    local ifindex="$1" count
+    if ! _pa_supported "BRIDGE-MIB"; then
+        printf '%s' "$ABSENT"
+        return
+    fi
+    count="$(_pa_lookup "$MAC_COUNTS_FILE" "$ifindex")"
     [[ "$count" == "$ABSENT" ]] && count=0
     printf '%s' "$count"
 }
@@ -300,7 +360,7 @@ CDP_NEIGHBOR_FILE="$WORK_DIR/cdp_neighbor.tsv"
 CDP_PORT_FILE="$WORK_DIR/cdp_port.tsv"
 : > "$CDP_NEIGHBOR_FILE"
 : > "$CDP_PORT_FILE"
-if _pa_supported "CISCO-CDP-MIB"; then
+if _pa_supported_or_indeterminate "CISCO-CDP-MIB"; then
     _pa_walk "$OID_CDP_CACHE_DEVICE_ID" | while IFS=$'\t' read -r suffix value; do
         ifindex="${suffix%.*}"
         printf '%s\t%s\n' "$ifindex" "$value" >> "$CDP_NEIGHBOR_FILE"
@@ -311,13 +371,8 @@ if _pa_supported "CISCO-CDP-MIB"; then
     done
 fi
 
-# LLDP and CDP can (and in this fixture, on the shared uplinks, do) name
-# the same neighbour, which would otherwise let a broken LLDP-side
-# translation (mapping 2) hide behind a still-correct CDP fallback in the
-# neighbor/neighborPort columns alone. Naming which protocol actually
-# answered (the third field this prints) keeps that mapping visible and
-# testable, and is genuinely useful to a reader too: LLDP and CDP
-# disagreeing is itself a signal worth seeing on mixed-vendor gear.
+# Why the third field (which protocol actually answered) exists:
+# docs/10-port-audit.md, "Why neighborSource exists".
 _pa_neighbor() {
     local ifindex="$1" name port
     name="$(_pa_lookup "$LLDP_NEIGHBOR_FILE" "$ifindex")"
@@ -398,7 +453,13 @@ POE_DRAW_FILE="$WORK_DIR/poe_draw.tsv"
 : > "$POE_STATUS_FILE"
 : > "$POE_DRAW_FILE"
 
-if _pa_supported "CISCO-POWER-ETHERNET-EXT-MIB" && _pa_supported "POWER-ETHERNET-MIB"; then
+# ENTITY-MIB closes this mapping's last join (entAliasMappingIdentifier ->
+# ifIndex); without it, POE_IFINDEX_BY_ENTPHYS_FILE never gets built and
+# every PoE reading is silently unreachable, which used to leave both PoE
+# columns at ABSENT with no sign that the reason was a broken ENTITY-MIB
+# rather than a switch with no PoE.
+if _pa_supported "CISCO-POWER-ETHERNET-EXT-MIB" && _pa_supported "POWER-ETHERNET-MIB" \
+    && _pa_supported "ENTITY-MIB"; then
     _pa_walk "$OID_CPE_EXT_PSE_PORT_ENT_PHY_INDEX" > "$POE_ENTPHYS_FILE"
     _pa_walk "$OID_ENT_ALIAS_MAPPING_IDENTIFIER" | while IFS=$'\t' read -r suffix value; do
         ent_phys_index="${suffix%.*}"

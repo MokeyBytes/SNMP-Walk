@@ -1,7 +1,31 @@
 #!/usr/bin/env bash
 # Exercises scripts/port-audit.sh and scripts/port-audit.py: one command,
 # either language, produces a per-port table against the offline lab
-# (docs/10-port-audit.md), and the two implementations agree byte for byte.
+# (docs/10-port-audit.md).
+#
+# The seam the plan named for both implementations is a checked-in
+# expected report (decision 70): tests/port_audit_expected.tsv. Each
+# script's real output is diffed against that file directly, not only
+# against the other script's output. Two implementations diffed only
+# against each other catch how they differ, never how they agree while
+# both being wrong: a round-1 review applied seven mutations to both
+# implementations identically (blanking columns, printing raw integers
+# instead of enum labels, deleting the CDP path entirely) and the
+# cross-language diff caught none of them, because both sides were
+# mutated the same way. The golden-file diff catches all of those; the
+# cross-language diff stays as a second check, for the ways the two
+# implementations could still differ from each other without either
+# matching the golden file (which would mean the golden file itself needs
+# regenerating, not that either script is wrong).
+#
+# Two of the seven round-1 mutations remain live against this fixture and
+# are not this test's job to close (decision 73): replacing the bridge-
+# port map with `bridge_port - 100` arithmetic, and composing the PoE
+# ifIndex as `(group - 1) * 8 + port` arithmetic. This fixture's bridge-
+# port offset is uniform and its PoE groups are equal-sized, so both
+# formulas reproduce the right table exactly; no assertion on this data
+# can tell that lookup from the coincidence. The fixture is hardened
+# elsewhere, and tests/port_audit_expected.tsv is regenerated once it is.
 #
 # This is also where the three index-mapping problems the slice exists to
 # solve are proved against real data, not asserted in prose:
@@ -28,14 +52,16 @@
 #      cpeExtPsePortPwrConsumption.1.1 value, reached through that chain.
 #
 # Also exercises decision 16 (probe, never assume) against a MIB this
-# agent genuinely does not implement (Q-BRIDGE-MIB), and decision 47
-# directly: four objects (vlanTrunkPortIfIndex, cdpCacheIfIndex,
-# cdpCacheDeviceIndex, lldpLocPortNum) must never be fetched as a column,
-# only decoded from an instance OID; fetching one is a defect this test
-# would not otherwise catch, so a mutation run breaking each mapping is
-# part of this slice's own report rather than of this file (a mutation
-# that makes the *code* fetch a not-accessible column errors out against a
-# real agent in a way this offline fixture cannot reproduce either way).
+# agent genuinely does not implement (Q-BRIDGE-MIB), decision 72 (a
+# neighbour-cache probe reporting its honest third outcome rather than a
+# confident "no"), and decision 47 directly: four objects
+# (vlanTrunkPortIfIndex, cdpCacheIfIndex, cdpCacheDeviceIndex,
+# lldpLocPortNum) must never be fetched as a column, only decoded from an
+# instance OID; fetching one is a defect this test would not otherwise
+# catch, so a mutation run breaking each mapping is part of this slice's
+# own report rather than of this file (a mutation that makes the *code*
+# fetch a not-accessible column errors out against a real agent in a way
+# this offline fixture cannot reproduce either way).
 
 set -uo pipefail
 
@@ -43,6 +69,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 BASH_AUDIT="$REPO_ROOT/scripts/port-audit.sh"
 PY_AUDIT="$REPO_ROOT/scripts/port-audit.py"
+EXPECTED_FILE="$REPO_ROOT/tests/port_audit_expected.tsv"
 LAB_SH="$REPO_ROOT/lab/lab.sh"
 LAB_HOST="127.0.0.1"
 LAB_PORT="${LAB_PORT:-11161}"
@@ -61,6 +88,7 @@ pass() {
 }
 
 lab_is_up=0
+# shellcheck disable=SC2329  # invoked indirectly, by the trap right below it
 cleanup() {
     rm -rf "$WORK_DIR"
     if [[ "$lab_is_up" -eq 1 ]]; then
@@ -79,6 +107,11 @@ if [[ -f "$PY_AUDIT" ]]; then
     pass "$PY_AUDIT exists"
 else
     fail "$PY_AUDIT does not exist"
+fi
+if [[ -f "$EXPECTED_FILE" ]]; then
+    pass "$EXPECTED_FILE exists"
+else
+    fail "$EXPECTED_FILE does not exist"
 fi
 if [[ "$FAILURES" -gt 0 ]]; then
     echo "Stopping early: the scripts this test exercises do not exist yet." >&2
@@ -148,7 +181,25 @@ else
     fail "port-audit.py exited nonzero: $(cat "$WORK_DIR/py.err")"
 fi
 
-echo "=== the two implementations produce byte-identical output ==="
+echo "=== scripts/port-audit.sh matches the committed expected report ==="
+# The seam (decision 70): each implementation is checked against a golden
+# file first, not only against each other. This is what catches a
+# mutation applied identically to both scripts, which the cross-language
+# diff below cannot.
+if diff -u "$EXPECTED_FILE" "$BASH_OUT" > "$WORK_DIR/bash_expected_diff.txt"; then
+    pass "scripts/port-audit.sh matches tests/port_audit_expected.tsv"
+else
+    fail "scripts/port-audit.sh differs from the expected report: $(cat "$WORK_DIR/bash_expected_diff.txt")"
+fi
+
+echo "=== scripts/port-audit.py matches the committed expected report ==="
+if diff -u "$EXPECTED_FILE" "$PY_OUT" > "$WORK_DIR/py_expected_diff.txt"; then
+    pass "scripts/port-audit.py matches tests/port_audit_expected.tsv"
+else
+    fail "scripts/port-audit.py differs from the expected report: $(cat "$WORK_DIR/py_expected_diff.txt")"
+fi
+
+echo "=== the two implementations also produce byte-identical output ==="
 if diff -u "$BASH_OUT" "$PY_OUT" > "$WORK_DIR/diff.txt"; then
     pass "scripts/port-audit.sh and scripts/port-audit.py agree byte for byte"
 else
@@ -227,6 +278,17 @@ echo "=== decision 47: none of the four withheld not-accessible columns is ever 
 # name to explain why they are avoided, so checking for the name itself
 # would flag that correct, necessary prose; checking for the numeric OID
 # instead flags only an actual fetch attempt.
+#
+# Comments are stripped first (neither script has a '#' inside a string
+# literal, so a naive 's/#.*//' is exact here), then each candidate OID is
+# matched as a token: not preceded or followed by a digit or a dot, so it
+# can be a substring of a longer cited OID (vlanTrunkPortIfIndex's OID,
+# ...46.1.6.1.1.1, is itself a numeric prefix of
+# vlanTrunkPortDynamicStatus's, ...46.1.6.1.1.14) without matching one,
+# and it does not depend on the OID being quoted. The round-1 version of
+# this check anchored on a trailing quote instead, which an unquoted OID
+# assignment defeated outright; this one does not care whether the OID is
+# quoted, assigned bare, or embedded in an expression.
 WITHHELD_OIDS=(
     "1.3.6.1.4.1.9.9.46.1.6.1.1.1"    # vlanTrunkPortIfIndex
     "1.3.6.1.4.1.9.9.23.1.2.1.1.1"    # cdpCacheIfIndex
@@ -234,20 +296,19 @@ WITHHELD_OIDS=(
     "1.0.8802.1.1.2.1.3.7.1.1"        # lldpLocPortNum
 )
 withheld_found=0
-for oid in "${WITHHELD_OIDS[@]}"; do
-    # Anchored with a trailing quote, not a bare substring match: several
-    # of these are numeric prefixes of OIDs the scripts legitimately do
-    # use (vlanTrunkPortIfIndex's OID, ...46.1.6.1.1.1, is itself a
-    # substring of vlanTrunkPortDynamicStatus's, ...46.1.6.1.1.14), so an
-    # unanchored grep would flag a correct citation as a violation.
-    escaped_oid="${oid//./\\.}"
-    if grep -qE "\"${escaped_oid}\"" "$BASH_AUDIT" "$PY_AUDIT"; then
-        fail "found the not-accessible OID $oid (decision 47) in a script; it must be decoded from an instance suffix, never fetched"
-        withheld_found=1
-    fi
+for script in "$BASH_AUDIT" "$PY_AUDIT"; do
+    stripped="$(sed 's/#.*//' "$script")"
+    for oid in "${WITHHELD_OIDS[@]}"; do
+        escaped_oid="${oid//./\\.}"
+        pattern="(^|[^0-9.])${escaped_oid}([^0-9.]|\$)"
+        if printf '%s\n' "$stripped" | grep -qE "$pattern"; then
+            fail "found the not-accessible OID $oid (decision 47) as a token in $(basename "$script"); it must be decoded from an instance suffix, never fetched"
+            withheld_found=1
+        fi
+    done
 done
 if [[ "$withheld_found" -eq 0 ]]; then
-    pass "neither script's numeric OIDs include vlanTrunkPortIfIndex, cdpCacheIfIndex, cdpCacheDeviceIndex, or lldpLocPortNum"
+    pass "neither script's code (comments stripped) contains vlanTrunkPortIfIndex, cdpCacheIfIndex, cdpCacheDeviceIndex, or lldpLocPortNum as a token"
 fi
 
 echo "=== trunk role, decoded from the instance OID of a not-accessible index (decision 47) ==="
@@ -293,6 +354,125 @@ if grep -q "Q-BRIDGE-MIB: unsupported" "$WORK_DIR/py.err"; then
     pass "port-audit.py reports Q-BRIDGE-MIB unsupported on stderr"
 else
     fail "port-audit.py did not report Q-BRIDGE-MIB as unsupported: $(cat "$WORK_DIR/py.err")"
+fi
+
+echo "=== the multi-neighbour rule: the last matching row wins, in both languages ==="
+# Not lab-dependent: the fixture has no port with two neighbours on it
+# (decision 73 defers hardening the fixture to have one). Proved directly
+# against each language's real function instead of a reimplementation of
+# it: for bash, _pa_lookup is extracted out of the actual script and
+# sourced; for Python, port-audit.py is imported as a module and
+# lldp_neighbors_by_ifindex is called against a fake backend (the one
+# boundary this test needs to control).
+LOOKUP_FN_FILE="$WORK_DIR/pa_lookup_fn.sh"
+awk '/^_pa_lookup\(\) \{/,/^}/' "$BASH_AUDIT" > "$LOOKUP_FN_FILE"
+if [[ -s "$LOOKUP_FN_FILE" ]]; then
+    MULTI_FILE="$WORK_DIR/multi_neighbor.tsv"
+    printf '17\tfirst-neighbour\n17\tsecond-neighbour\n' > "$MULTI_FILE"
+    multi_result="$(
+        ABSENT="-"
+        # shellcheck disable=SC1090
+        source "$LOOKUP_FN_FILE"
+        _pa_lookup "$MULTI_FILE" 17
+    )"
+    if [[ "$multi_result" == "second-neighbour" ]]; then
+        pass "scripts/port-audit.sh's _pa_lookup returns the last matching row for a duplicate key"
+    else
+        fail "_pa_lookup returned '$multi_result' for a duplicate key, expected 'second-neighbour' (the last row)"
+    fi
+else
+    fail "could not extract _pa_lookup out of $BASH_AUDIT to test it"
+fi
+
+if python3 - "$PY_AUDIT" <<'PYEOF'
+import importlib.util
+import sys
+
+path = sys.argv[1]
+spec = importlib.util.spec_from_file_location("port_audit_under_test", path)
+port_audit = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(port_audit)
+
+
+class FakeRow:
+    def __init__(self, oid, value):
+        self.oid = oid
+        self.value = value
+
+
+class FakeBackend:
+    def __init__(self, rows_by_oid):
+        self._rows_by_oid = rows_by_oid
+
+    def walk(self, base_oid):
+        return self._rows_by_oid.get(base_oid, [])
+
+
+sysname_base = port_audit.LLDP_REM_SYS_NAME
+portid_base = port_audit.LLDP_REM_PORT_ID
+rows = [
+    FakeRow(f"{sysname_base}.0.117.1", "first-neighbour"),
+    FakeRow(f"{sysname_base}.0.117.2", "second-neighbour"),
+]
+backend = FakeBackend({sysname_base: rows, portid_base: []})
+bridge_port_to_ifindex = {"117": "17"}
+result = port_audit.lldp_neighbors_by_ifindex(backend, bridge_port_to_ifindex)
+name, _port = result["17"]
+assert name == "second-neighbour", f"expected 'second-neighbour', got {name!r}"
+PYEOF
+then
+    pass "scripts/port-audit.py's lldp_neighbors_by_ifindex keeps the last-walked row for a duplicate ifIndex"
+else
+    fail "scripts/port-audit.py's lldp_neighbors_by_ifindex did not keep the last-walked row for a duplicate ifIndex"
+fi
+
+echo "=== macCount is '-', not '0', for a switch where BRIDGE-MIB itself is unsupported ==="
+# Also not lab-dependent: this fixture always implements BRIDGE-MIB, so
+# the unsupported branch is proved directly against the real
+# _pa_lookup/_pa_supported/_pa_mac_count trio, sourced out of the script,
+# against a synthetic MIB_SUPPORT_FILE that says BRIDGE-MIB is
+# unsupported.
+MACCOUNT_FN_FILE="$WORK_DIR/pa_maccount_fn.sh"
+{
+    awk '/^_pa_lookup\(\) \{/,/^}/' "$BASH_AUDIT"
+    awk '/^_pa_supported\(\) \{/,/^}/' "$BASH_AUDIT"
+    awk '/^_pa_mac_count\(\) \{/,/^}/' "$BASH_AUDIT"
+} > "$MACCOUNT_FN_FILE"
+SYNTH_MIB_SUPPORT="$WORK_DIR/synth_mib_support.tsv"
+SYNTH_MAC_COUNTS="$WORK_DIR/synth_mac_counts.tsv"
+printf 'BRIDGE-MIB\tunsupported\n' > "$SYNTH_MIB_SUPPORT"
+printf '1\t7\n' > "$SYNTH_MAC_COUNTS"
+maccount_result="$(
+    ABSENT="-"
+    MIB_SUPPORT_FILE="$SYNTH_MIB_SUPPORT"
+    MAC_COUNTS_FILE="$SYNTH_MAC_COUNTS"
+    # shellcheck disable=SC1090
+    source "$MACCOUNT_FN_FILE"
+    _pa_mac_count 1
+)"
+if [[ "$maccount_result" == "-" ]]; then
+    pass "_pa_mac_count prints '-' when BRIDGE-MIB is unsupported, even though this ifIndex has a stale count on file"
+else
+    fail "_pa_mac_count returned '$maccount_result' with BRIDGE-MIB unsupported, expected '-'"
+fi
+printf 'BRIDGE-MIB\tsupported\n' > "$SYNTH_MIB_SUPPORT"
+# The three assignments below are read only by the functions the source
+# on the next line brings in, which is why shellcheck can't see the use
+# (the same shape two lines up gets a pass; it isn't the final assignment
+# to these names in the file, this one is).
+# shellcheck disable=SC2034
+maccount_result="$(
+    ABSENT="-"
+    MIB_SUPPORT_FILE="$SYNTH_MIB_SUPPORT"
+    MAC_COUNTS_FILE="$SYNTH_MAC_COUNTS"
+    # shellcheck disable=SC1090
+    source "$MACCOUNT_FN_FILE"
+    _pa_mac_count 1
+)"
+if [[ "$maccount_result" == "7" ]]; then
+    pass "_pa_mac_count prints the real count when BRIDGE-MIB is supported"
+else
+    fail "_pa_mac_count returned '$maccount_result' with BRIDGE-MIB supported, expected '7'"
 fi
 
 echo "=== stopping the lab ==="
