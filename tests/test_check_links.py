@@ -213,6 +213,60 @@ class SuccessSummaryTests(unittest.TestCase):
             self.assertIn("2 relative link(s) checked", result.stdout)
 
 
+class CaseSensitivityScopeTests(unittest.TestCase):
+    """The case check must be scoped to components under root, never an
+    ancestor this repository does not own: a root passed to the checker
+    under a different case (a mount point, a symlinked checkout) must
+    not make every correct link inside it look broken."""
+
+    def test_a_root_passed_with_different_case_does_not_break_correct_links(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write(root / "target.md", "# Target\n")
+            _write(root / "README.md", "See [target](target.md).\n")
+
+            # A case-mismatched alias for root's own name. Only
+            # constructible on a case-insensitive filesystem (macOS's
+            # default): elsewhere this path simply does not exist, and
+            # that is a different, already-covered failure ("ROOT is not
+            # a directory"), not this one.
+            alt_root = root.parent / root.name.swapcase()
+            if not alt_root.is_dir():
+                self.skipTest(
+                    "filesystem is case-sensitive; root-aliasing not reproducible here"
+                )
+
+            result = _run_checker(alt_root)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
+class UnreadableAncestorTests(unittest.TestCase):
+    """decision 34: a file (or, here, a directory) this checker cannot
+    read is an error, not a silent finding. Reporting an unreadable
+    ancestor as though the link were broken hides a permissions problem
+    behind a false claim about the target's own correctness."""
+
+    def test_an_unreadable_ancestor_directory_is_an_error_not_a_broken_link(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            locked = root / "locked"
+            locked.mkdir()
+            _write(locked / "target.md", "# Target\n")
+            _write(root / "README.md", "See [target](locked/target.md).\n")
+            import os
+
+            os.chmod(locked, 0o000)
+            try:
+                if os.access(locked, os.R_OK):
+                    self.skipTest("running as a user that ignores directory permissions")
+                result = _run_checker(root)
+            finally:
+                os.chmod(locked, 0o755)
+
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            self.assertIn("locked", result.stdout + result.stderr)
+
+
 class RealRepositoryTests(unittest.TestCase):
     """The checker run against this actual, real repository: every relative
     link in every tracked markdown file must resolve. This is the same

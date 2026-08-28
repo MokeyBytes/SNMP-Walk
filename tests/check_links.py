@@ -64,7 +64,7 @@ def iter_markdown_files(root: Path) -> tuple[str, list[Path]]:
     a git work tree) every *.md file found by a full filesystem walk.
     Delegates the git-vs-walk decision to tests/_scan_scope.py, shared
     with check_oid_citations.py's own iter_scanned_files (decision 71)."""
-    return scan_scope(root, "*.md")
+    return scan_scope(root, ".md")
 
 
 def strip_fenced_code_blocks(text: str) -> str:
@@ -96,23 +96,55 @@ def target_path(target: str) -> str:
     return target.split("#", 1)[0]
 
 
-def exists_case_sensitive(path: Path) -> bool:
+class AncestorUnreadableError(Exception):
+    """Raised when a directory component of a link target cannot be read
+    at all (a permissions problem, typically), as distinct from a
+    component that is readable but genuinely does not contain the name
+    being looked for. decision 34 draws exactly this line for a file this
+    checker cannot decode; the same distinction applies here: an
+    unreadable ancestor is an error in the environment, not evidence that
+    the link is broken."""
+
+
+def exists_case_sensitive(path: Path, root: Path) -> bool:
     """Like Path.exists(), except case-sensitive on every platform.
     Path.exists() alone is case-insensitive on a case-insensitive
     filesystem (macOS's default, notably: 'docs/Intro.md' is found by a
     link written 'docs/intro.md'), which would let a case-mismatched
     link pass a contributor's own local run and then break on the Linux
-    CI runner and in GitHub's own case-sensitive renderer. This walks
-    down from the filesystem root, checking each path component's exact
-    spelling against a real directory listing, since resolve() does not
-    correct case either -- it only normalises '..' and symlinks."""
+    CI runner and in GitHub's own case-sensitive renderer.
+
+    Case is verified only for components under root: this checker owns
+    the repository's own tree, not the mount point or checkout directory
+    it happens to be sitting under, so a root invoked under a different
+    case (or a case-insensitive filesystem's own idea of root's spelling)
+    must not make every correctly-cased link inside it look broken.
+    Everything above root is trusted via the ordinary, case-insensitive
+    Path.exists() contract instead.
+
+    Raises AncestorUnreadableError, rather than returning False, when a
+    directory component under root cannot be listed at all: that is a
+    reason this checker cannot answer the question, not evidence the
+    link is broken (decision 34)."""
     resolved = path.resolve()
-    current = Path(resolved.anchor)
-    for part in resolved.relative_to(resolved.anchor).parts:
+    root_resolved = root.resolve()
+    try:
+        relative_parts = resolved.relative_to(root_resolved).parts
+    except ValueError:
+        # The target resolves outside root entirely (a symlink, or a
+        # '../..' that escapes the tree this checker owns): this
+        # checker has no case authority there, so fall back to the
+        # ordinary, case-insensitive check.
+        return resolved.exists()
+
+    if not root_resolved.is_dir():
+        return False
+    current = root_resolved
+    for part in relative_parts:
         try:
             names = {entry.name for entry in current.iterdir()}
-        except OSError:
-            return False
+        except OSError as exc:
+            raise AncestorUnreadableError(f"{current}: {exc}") from exc
         if part not in names:
             return False
         current = current / part
@@ -143,7 +175,12 @@ def check(root: Path) -> int:
                     continue
                 total_links_checked += 1
                 resolved = (path.parent / rel).resolve()
-                if not exists_case_sensitive(resolved):
+                try:
+                    found = exists_case_sensitive(resolved, root)
+                except AncestorUnreadableError as exc:
+                    print(f"error: {path}:{lineno}: {exc}", file=sys.stderr)
+                    return 2
+                if not found:
                     total_broken += 1
                     findings.append((path, lineno, target))
 
