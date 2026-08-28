@@ -429,11 +429,23 @@ echo "=== docs/07 claim: RHEL's net-snmp-libs ships the number of MIB files the 
 # Only checkable on a RHEL-family host with net-snmp-libs actually
 # installed; skips with a stated reason everywhere else rather than
 # hard-coding RHEL's count into a portable test.
-DOC_MIB_COUNT="$(grep -oE 'installs [0-9]+ MIB files' "$DOC" 2>/dev/null | grep -oE '[0-9]+' | head -1)"
-if [[ ! -f /etc/os-release ]] || ! grep -q '^ID="\?rhel"\?' /etc/os-release 2>/dev/null; then
-    skip "68-MIB-files claim: not running on a RHEL host"
-elif [[ -z "$DOC_MIB_COUNT" ]]; then
+#
+# The extraction reads the whole doc with line breaks collapsed to
+# spaces before matching, not grep line-by-line: a prose rewrap that
+# splits "installs 68 MIB" from "files" across two lines made the old
+# single-line grep unmatchable, and it survived because non-RHEL hosts
+# never reached the check that would have caught it (see the guard
+# order below).
+DOC_MIB_COUNT="$(tr '\n' ' ' < "$DOC" 2>/dev/null | grep -oE 'installs[[:space:]]+[0-9]+[[:space:]]+MIB files' | grep -oE '[0-9]+' | head -1)"
+# The empty-extraction guard runs before the RHEL guard, on purpose: a
+# broken match is a defect in this test, independent of platform, and
+# must fail loudly everywhere it runs rather than hiding behind "not
+# running on a RHEL host" on every machine except the one RHEL runner
+# that would ever reach it.
+if [[ -z "$DOC_MIB_COUNT" ]]; then
     fail "could not find docs/07's stated MIB file count to check it against"
+elif [[ ! -f /etc/os-release ]] || ! grep -q '^ID="\?rhel"\?' /etc/os-release 2>/dev/null; then
+    skip "68-MIB-files claim: not running on a RHEL host"
 elif [[ ! -d /usr/share/snmp/mibs ]]; then
     skip "68-MIB-files claim: /usr/share/snmp/mibs does not exist (net-snmp-libs not installed)"
 else
