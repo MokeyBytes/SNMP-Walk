@@ -34,7 +34,7 @@ against each image directly:
 |---|---|
 | RHEL 8 | 5.8 |
 | RHEL 9 | 5.9.1 |
-| RHEL 10 | 5.9.4 |
+| RHEL 10 | 5.9.4.pre2 |
 
 All three offer the same SNMPv3 algorithm range: `snmpget --help` on each lists
 `MD5\|SHA\|SHA-224\|SHA-256\|SHA-384\|SHA-512` for `-a` and `DES\|AES\|AES-192\|AES-256`

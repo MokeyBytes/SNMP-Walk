@@ -13,7 +13,7 @@
 # full wrap derivation (2^32 / 100 / 86400 ~= 497.1 days) this doesn't
 # repeat, and see 02-uptime-reboot.py for the same recipe in Python.
 #
-# Usage: 02-uptime-reboot.sh AGENT CREDENTIALS_FILE
+# Usage: 02-uptime-reboot.sh CREDENTIALS_FILE AGENT
 
 set -uo pipefail
 

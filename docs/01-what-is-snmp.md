@@ -1,15 +1,17 @@
 # What is SNMP
 
 SNMP is a request/response protocol for reading (and, though this repo never
-does it, writing) values out of a running device. Three roles matter:
+does it, writing) values out of a running device, between two roles that
+exchange the messages:
 
 - The **agent** runs on the device, the switch, and answers queries about
   itself.
 - The **manager** is the thing asking, which for every example in this repo
   is a command you type or a script you run.
-- The **MIB** (Management Information Base) is the schema that tells both
-  sides what a given value means. [`docs/02-what-is-a-mib.md`](02-what-is-a-mib.md)
-  covers it in full.
+
+Both read the same **MIB** (Management Information Base), the schema that
+tells them what a given value means. [`docs/02-what-is-a-mib.md`](02-what-is-a-mib.md)
+covers it in full.
 
 The agent listens on UDP port 161. A separate role, the trap receiver,
 listens on UDP port 162 for unsolicited notifications the agent sends on its

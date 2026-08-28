@@ -14,7 +14,7 @@
 #
 # See 04-environmentals.py for the same recipe in Python.
 #
-# Usage: 04-environmentals.sh AGENT CREDENTIALS_FILE
+# Usage: 04-environmentals.sh CREDENTIALS_FILE AGENT
 
 set -uo pipefail
 

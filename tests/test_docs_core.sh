@@ -68,7 +68,7 @@ check_absent() {
   if [[ ! -f "$file" ]]; then
     return
   fi
-  if normalize "$file" | grep -qF -- "$pattern"; then
+  if normalize "$file" | grep -qiF -- "$pattern"; then
     echo "FAIL: $file still contains: $description" >&2
     echo "      (found: $pattern)" >&2
     fail_count=$((fail_count + 1))
@@ -102,9 +102,13 @@ check "$readme" "Traps and informs are out of scope" "states traps/informs are o
 check "$readme" "docs/09-installing-on-rhel.md" "links the installation lesson before the walkthroughs assume it"
 check "$readme" "dnf" "names dnf as part of the installation path"
 check_absent "$readme" "best-documented object model of any option" "an uncited superlative comparing SNMP's object model to YANG/gNMI"
+check "$readme" "two roles, reading the same" "states SNMP as two roles (agent, manager) reading a shared schema, not the MIB counted as a third protocol role (S5)"
+check_absent "$readme" "three roles" "the retired claim that SNMP is a request/response protocol between three roles, which counted the MIB -- a schema, not a protocol party -- as one of them"
 
 # --- docs/01-what-is-snmp.md: the protocol ---
 d1="docs/01-what-is-snmp.md"
+check "$d1" "two roles" "states SNMP as two roles (agent, manager) exchanging messages, not the MIB counted as a third protocol role (decision 94)"
+check_absent "$d1" "three roles" "the retired claim that SNMP is a request/response protocol between three roles, which counted the MIB -- a schema, not a protocol party -- as one of them (decision 94)"
 check "$d1" "RFC 1157" "cites RFC 1157 for SNMPv1"
 check "$d1" "RFC 1901" "cites RFC 1901 for why v2c is not v2"
 check "$d1" "RFC 1441 §2.6" "cites RFC 1441 section 2.6 for the party-based SNMPv2 security model"

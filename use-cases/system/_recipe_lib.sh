@@ -45,18 +45,24 @@ REPO_ROOT="$(cd "$RECIPE_LIB_DIR/../.." && pwd)"
 recipe_usage() {
     local prog="$1" description="$2"
     cat >&2 <<USAGE
-Usage: $prog AGENT CREDENTIALS_FILE
+Usage: $prog CREDENTIALS_FILE AGENT
 
-  AGENT               host:port of the SNMP agent, e.g. 127.0.0.1:11161 for
-                       the offline lab, or a real switch's address:161.
   CREDENTIALS_FILE     path to a credentials file in the format
                        lib/snmp_common.sh reads (see
                        lib/snmp_credentials.example).
+  AGENT               host:port of the SNMP agent, e.g. 127.0.0.1:11161 for
+                       the offline lab, or a real switch's address:161.
 
 $description
 USAGE
     exit 2
 }
+
+# The calling-convention check recipe_connect uses below,
+# snmp_check_arg_order, lives in lib/snmp_common.sh now (decision 91): it
+# was one of three near-identical shell copies of the same rule, already
+# drifted from the other two by the commit that created them. This file
+# sources lib/snmp_common.sh above, so nothing here needs its own copy.
 
 recipe_connect() {
     # $1 = prog name (for usage), $2 = description, remaining args = the
@@ -69,8 +75,11 @@ recipe_connect() {
     if [[ $# -ne 2 ]]; then
         recipe_usage "$prog" "$description"
     fi
-    AGENT="$1"
-    if ! snmp_load_credentials "$2"; then
+    if ! snmp_check_arg_order "$1" "$2" "$prog"; then
+        exit 2
+    fi
+    AGENT="$2"
+    if ! snmp_load_credentials "$1"; then
         exit 1
     fi
     if ! snmp_build_args; then

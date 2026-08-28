@@ -15,6 +15,47 @@ over SNMP, and who are tired of tutorials that are stale, unverifiable, or
 confidently wrong about the specifics. It targets Cisco Catalyst 9300
 switches on IOS-XE 17.x, from a RHEL workstation or jump box.
 
+## SNMP, MIBs, and OIDs, in five minutes
+
+Two roles talk over a shared schema, and every value that schema describes
+has a numeric name. [`docs/01`](docs/01-what-is-snmp.md) through
+[`docs/03`](docs/03-reading-oids-and-tables.md) cover all of it in full,
+cited to the RFCs that define it.
+
+**SNMP is a request/response protocol between two roles, reading the same
+schema.** The **agent** runs on the device (the switch) and answers queries
+about itself. The **manager** is whatever asks: a command you type, or a
+script in this repo. Both read the same **MIB**, the schema that tells them
+what a given value means. The agent listens on UDP port 161. A walk is not a
+distinct operation the protocol defines; it is a client-side loop of
+GetNextRequest (or GetBulkRequest, the same idea batched), reading back
+whatever OID and value comes next in the tree, until the agent signals
+there's nothing further.
+
+**A MIB is a schema, not a database.** A MIB module is a text file that
+declares what objects exist, what type each holds, whether it can be read
+or written, and where it sits in one shared, tree-shaped namespace every
+module hangs off. Every object's identity is a dotted sequence of
+non-negative integers, an OID: `1.3.6.1.2.1` is `mib-2`, the IETF-standard
+branch every RFC-defined object in this repo lives under; `1.3.6.1.4.1.9`
+is Cisco's own vendor branch, IANA's Private Enterprise Numbers registry
+having assigned Cisco the number 9. `sysUpTime`, defined in RFC 3418, is
+one such object: `1.3.6.1.2.1.1.3`.
+
+**An OID names an object; an instance is that OID plus an index.** A scalar
+object (one that has exactly one value, ever) takes its own OID with a
+trailing `.0` appended: `sysUpTime`'s one value lives at
+`1.3.6.1.2.1.1.3.0`. A table column can have any number of instances, one
+per row, and the suffix that picks out a given row is built from that
+row's own index. `ifDescr` (`1.3.6.1.2.1.2.2.1.2`, RFC 2863) is a table
+column: interface 9's description lives at `1.3.6.1.2.1.2.2.1.2.9`, and
+interface 10's at `1.3.6.1.2.1.2.2.1.2.10`. Those instances sort
+component-wise numerically, not as text, so `...1.2.9` sorts before
+`...1.2.10` even though the character `"1"` sorts before `"9"`, which is
+exactly the ordering a walk relies on to know when it has reached the end
+of a table. [`docs/03`](docs/03-reading-oids-and-tables.md) decodes a real
+MAC address into the six index arcs a table row actually stores it as.
+
 ## Where to start
 
 Read front to back if you are new to SNMP, or jump straight to whichever

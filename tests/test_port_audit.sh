@@ -164,6 +164,150 @@ SNMP_COMMUNITY=public
 EOF
 chmod 600 "$CREDS"
 
+# ---------------------------------------------------------------------------
+# decision 80 + P1: one calling convention, CREDENTIALS_FILE AGENT, across
+# every entry point in the repository -- discovered, not hand-enumerated.
+# Before this slice's review round, "every" here was four hand-written
+# lines plus a glob naming two use-cases/ subdirectories, so a fifth
+# scripts/ tool, a seventh recipe, or a third use-cases/ subdirectory
+# would all have been silently unchecked, and the transposition half was
+# asserted against scripts/port-audit.sh alone, leaving five of the rule's
+# six copies (decision 91) with no test at all. Both loops below instead
+# discover their targets: scripts/ is globbed rather than listed (its
+# sourced-not-run library files start with "_" and are skipped), and
+# use-cases/ subdirectories are discovered rather than named, so a new
+# scripts/ tool, a new recipe, or a new subdirectory all join both checks
+# automatically.
+#
+# 28 entry points today, under CONTEXT.md's own definition of an entry
+# point (one script a reader runs directly): four in scripts/ -- two
+# tools, port-audit and inventory-audit, each shipped once per language --
+# plus twelve recipe pairs (24 files) split across use-cases/interfaces
+# and use-cases/system.
+# ---------------------------------------------------------------------------
+
+# _discover_entry_points: prints one "LABEL<FS>KIND<FS>PATH" line per entry
+# point this repository ships, KIND being "sh" or "py". <FS> is a form
+# feed: neither a label nor a path this repository produces contains one,
+# unlike a space or a colon.
+_discover_entry_points() {
+    local f base uc_dir uc_subdir
+    for f in "$REPO_ROOT"/scripts/*.sh; do
+        base="$(basename "$f")"
+        [[ "$base" == _* ]] && continue
+        printf 'scripts/%s\fsh\f%s\n' "$base" "$f"
+    done
+    for f in "$REPO_ROOT"/scripts/*.py; do
+        base="$(basename "$f")"
+        [[ "$base" == _* ]] && continue
+        printf 'scripts/%s\fpy\f%s\n' "$base" "$f"
+    done
+    for uc_dir in "$REPO_ROOT"/use-cases/*/; do
+        uc_subdir="$(basename "$uc_dir")"
+        for f in "$uc_dir"[0-9][0-9]-*.sh; do
+            [[ -f "$f" ]] || continue
+            printf 'use-cases/%s/%s\fsh\f%s\n' "$uc_subdir" "$(basename "$f")" "$f"
+        done
+        for f in "$uc_dir"[0-9][0-9]-*.py; do
+            [[ -f "$f" ]] || continue
+            printf 'use-cases/%s/%s\fpy\f%s\n' "$uc_subdir" "$(basename "$f")" "$f"
+        done
+    done
+}
+
+_entry_point_check() {
+    local desc="$1"
+    shift
+    local err="$WORK_DIR/entrypoint.err"
+    if "$@" >/dev/null 2>"$err"; then
+        pass "$desc accepts 'CREDENTIALS_FILE AGENT'"
+    else
+        fail "$desc rejected 'CREDENTIALS_FILE AGENT' (exit $?): $(cat "$err")"
+    fi
+}
+
+echo "=== decision 80: every entry point accepts the same CREDENTIALS_FILE AGENT argument vector ==="
+entry_point_count=0
+while IFS=$'\f' read -r label kind path; do
+    entry_point_count=$((entry_point_count + 1))
+    if [[ "$kind" == "sh" ]]; then
+        _entry_point_check "$label" "$path" "$CREDS" "$AGENT"
+    else
+        _entry_point_check "$label" python3 "$path" "$CREDS" "$AGENT" --backend subprocess
+    fi
+done < <(_discover_entry_points)
+
+if [[ "$entry_point_count" -eq 28 ]]; then
+    pass "discovered 28 entry points (4 scripts/ files, 2 tools; 24 use-cases/ recipe files, 12 pairs)"
+else
+    fail "discovered $entry_point_count entry points, expected 28 -- the glob above found more or fewer than CONTEXT.md's definition predicts"
+fi
+
+echo "=== decision 91: every entry point rejects a transposed vector with the same exit code, naming the transposition ==="
+# The malformed/transposed case decision 80 requires, looped over every
+# discovered entry point rather than scripts/port-audit.sh alone (P1): an
+# agent string passed where CREDENTIALS_FILE belongs must be refused as a
+# transposition, not reported as a missing credentials file, and (decision
+# 91) every one of them must now agree on the exit code, 2.
+TRANSPOSED_EXIT_CODE=2
+while IFS=$'\f' read -r label kind path; do
+    TRANSPOSED_ERR="$WORK_DIR/transposed.err"
+    if [[ "$kind" == "sh" ]]; then
+        "$path" "$AGENT" "$CREDS" >/dev/null 2>"$TRANSPOSED_ERR"
+    else
+        python3 "$path" "$AGENT" "$CREDS" --backend subprocess >/dev/null 2>"$TRANSPOSED_ERR"
+    fi
+    transposed_status=$?
+    if [[ "$transposed_status" -eq 0 ]]; then
+        fail "$label accepted a transposed 'AGENT CREDENTIALS_FILE' vector instead of rejecting it"
+    elif ! grep -q "transposed" "$TRANSPOSED_ERR"; then
+        fail "$label rejected the transposed vector but did not name it as a transposition: $(cat "$TRANSPOSED_ERR")"
+    elif grep -q "credentials file not found" "$TRANSPOSED_ERR"; then
+        fail "$label blamed a transposed AGENT argument on a missing credentials file, rather than naming the transposition"
+    elif [[ "$transposed_status" -ne "$TRANSPOSED_EXIT_CODE" ]]; then
+        fail "$label exited $transposed_status on a transposed vector, expected $TRANSPOSED_EXIT_CODE (decision 91: one exit convention)"
+    else
+        pass "$label rejects a transposed argument vector, naming it and exiting $TRANSPOSED_EXIT_CODE"
+    fi
+done < <(_discover_entry_points)
+
+echo "=== decision 91: a bare hostname AGENT (no ':port') is accepted, not rejected as transposed ==="
+# S4: the second, now-removed rule declared an AGENT transposed when it
+# was not host:port-shaped AND named a file that exists on disk. A bare
+# hostname is a legal AGENT (net-snmp defaults to port 161), so a
+# CREDENTIALS_FILE/AGENT pair where a file happens to share AGENT's name
+# is a real, working invocation, not a transposition. Checked directly
+# against the shared shell and Python homes, not an entry point, because
+# an entry point would also need a real bare-hostname agent it could
+# actually reach to prove the rest of the run continues.
+BARE_HOSTNAME_DIR="$WORK_DIR/bare-hostname-check"
+mkdir -p "$BARE_HOSTNAME_DIR"
+BARE_HOSTNAME="core-sw1"
+touch "$BARE_HOSTNAME_DIR/$BARE_HOSTNAME"
+if (
+    cd "$BARE_HOSTNAME_DIR" || exit 1
+    # shellcheck source=/dev/null
+    source "$REPO_ROOT/lib/snmp_common.sh"
+    snmp_check_arg_order "$CREDS" "$BARE_HOSTNAME" "test"
+); then
+    pass "snmp_check_arg_order accepts a bare hostname AGENT even when a same-named file exists in the working directory"
+else
+    fail "snmp_check_arg_order rejected a bare hostname AGENT as transposed, merely because a same-named file exists"
+fi
+if python3 -c "
+import sys
+sys.path.insert(0, '$REPO_ROOT')
+sys.path.insert(0, '$BARE_HOSTNAME_DIR')
+import os
+os.chdir('$BARE_HOSTNAME_DIR')
+from lib.snmpaudit.argcheck import check_arg_order
+check_arg_order('$CREDS', '$BARE_HOSTNAME', 'test')
+"; then
+    pass "lib.snmpaudit.argcheck.check_arg_order accepts a bare hostname AGENT even when a same-named file exists"
+else
+    fail "lib.snmpaudit.argcheck.check_arg_order rejected a bare hostname AGENT as transposed, merely because a same-named file exists"
+fi
+
 BASH_OUT="$WORK_DIR/bash.tsv"
 PY_OUT="$WORK_DIR/py.tsv"
 

@@ -16,9 +16,8 @@
 #     power-supply table but not its fan-tray table, and that is reported
 #     as "unsupported", not blank and not invented
 #
-# Usage: inventory-audit.sh CREDENTIALS_FILE [HOST] [PORT]
-#   HOST defaults to $LAB_HOST or 127.0.0.1; PORT defaults to $LAB_PORT or
-#   11161, matching lab/lab.sh's own defaults.
+# Usage: inventory-audit.sh CREDENTIALS_FILE AGENT
+#   AGENT is host:port, e.g. 127.0.0.1:11161 for the offline lab.
 #
 # scripts/inventory-audit.py is the same audit in Python; both produce
 # byte-identical output against the same agent, checked two ways
@@ -47,17 +46,20 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 . "$REPO_ROOT/lib/snmp_common.sh"
 
 usage() {
-    echo "usage: $(basename "$0") CREDENTIALS_FILE [HOST] [PORT]" >&2
+    echo "usage: $(basename "$0") CREDENTIALS_FILE AGENT" >&2
+    echo "  CREDENTIALS_FILE: a KEY=VALUE file, see lib/snmp_credentials.example" >&2
+    echo "  AGENT: host:port, e.g. 127.0.0.1:11161" >&2
 }
 
-CREDS_FILE="${1:-}"
-if [[ -z "$CREDS_FILE" ]]; then
+if [[ $# -ne 2 ]]; then
     usage
     exit 2
 fi
-HOST="${2:-${LAB_HOST:-127.0.0.1}}"
-PORT="${3:-${LAB_PORT:-11161}}"
-AGENT="${HOST}:${PORT}"
+CREDS_FILE="$1"
+AGENT="$2"
+if ! snmp_check_arg_order "$CREDS_FILE" "$AGENT" "$(basename "$0")"; then
+    exit 2
+fi
 
 snmp_load_credentials "$CREDS_FILE" || exit 1
 snmp_build_args

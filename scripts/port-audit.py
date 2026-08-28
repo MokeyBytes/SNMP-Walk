@@ -40,6 +40,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
+from lib.snmpaudit.argcheck import check_arg_order
 from lib.snmpaudit.backends import WalkError
 from lib.snmpaudit.credentials import CredentialsError, load_credentials
 
@@ -597,6 +598,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("credentials_file", help="path to a KEY=VALUE credentials file")
     parser.add_argument("agent", help="host:port of the agent, e.g. 127.0.0.1:11161")
     args = parser.parse_args(argv)
+
+    check_arg_order(args.credentials_file, args.agent, "port-audit.py")
 
     try:
         credentials = load_credentials(args.credentials_file)

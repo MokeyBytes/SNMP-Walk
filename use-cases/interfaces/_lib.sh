@@ -19,6 +19,14 @@
 # Targets bash 3.2 as well as bash 4+, matching lib/snmp_common.sh: no
 # associative arrays, no ${var,,} case-folding, no negative substring
 # offsets.
+#
+# The calling-convention check every recipe here used to call as
+# uc_check_arg_order lives in lib/snmp_common.sh now, as
+# snmp_check_arg_order (decision 91): it was one of three near-identical
+# shell copies of the same rule, already drifted from the other two by the
+# commit that created them. Every recipe in this directory already sources
+# lib/snmp_common.sh before this file, so nothing here needs to re-export
+# it.
 
 # _uc_hex_octets_to_rendered TOKENS
 #   TOKENS: a space-separated list of two-digit hex octets, e.g.

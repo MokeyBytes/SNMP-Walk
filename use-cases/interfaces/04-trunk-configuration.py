@@ -2,10 +2,10 @@
 """04-trunk-configuration.py: which ports are trunking, their native VLAN
 and allowed list.
 
-Usage: 04-trunk-configuration.py AGENT CREDENTIALS_FILE [--backend {subprocess,pysnmp}]
-    AGENT              host:port of the SNMP agent, e.g. 127.0.0.1:11161
+Usage: 04-trunk-configuration.py CREDENTIALS_FILE AGENT [--backend {subprocess,pysnmp}]
     CREDENTIALS_FILE   a KEY=VALUE credentials file; see
                        lib/snmp_credentials.example and docs/06
+    AGENT              host:port of the SNMP agent, e.g. 127.0.0.1:11161
 
 One walk of CISCO-VTP-MIB's vlanTrunkPortTable. vlanTrunkPortIfIndex,
 the table's own INDEX object, is one of the four objects this
@@ -40,11 +40,11 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(REPO_ROOT))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from _lib import build_backend
 
 from lib.snmpaudit.backends import Row
-from lib.snmpaudit.backends.pysnmp_backend import PysnmpBackend
-from lib.snmpaudit.backends.subprocess_backend import SubprocessBackend
-from lib.snmpaudit.credentials import load_credentials
 
 OID_IF_DESCR = "1.3.6.1.2.1.2.2.1.2"
 OID_VTP_VLAN_NAME = "1.3.6.1.4.1.9.9.46.1.3.1.1.4"
@@ -78,23 +78,14 @@ def vlans_enabled_list(rendered: str) -> str:
     return ",".join(str(vlan) for vlan in vlans)
 
 
-def build_backend(args: argparse.Namespace):
-    creds = load_credentials(args.credentials_file)
-    host, _, port_text = args.agent.rpartition(":")
-    port = int(port_text)
-    if args.backend == "pysnmp":
-        return PysnmpBackend(host, port, creds)
-    return SubprocessBackend(host, port, creds)
-
-
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("agent", metavar="AGENT")
     parser.add_argument("credentials_file", metavar="CREDENTIALS_FILE")
+    parser.add_argument("agent", metavar="AGENT")
     parser.add_argument("--backend", choices=("subprocess", "pysnmp"), default="subprocess")
     args = parser.parse_args(argv)
 
-    backend = build_backend(args)
+    backend = build_backend(args, "04-trunk-configuration.py")
 
     descr = column(backend.walk(OID_IF_DESCR), OID_IF_DESCR)
     dynamic_status = column(backend.walk(OID_TRUNK_DYNAMIC_STATUS), OID_TRUNK_DYNAMIC_STATUS)

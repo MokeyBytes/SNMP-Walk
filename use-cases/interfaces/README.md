@@ -5,15 +5,15 @@ shell script and a Python script that produce the same rows in the same order; r
 whichever one your environment already has the tools for.
 
 ```
-./01-interface-inventory.sh AGENT CREDENTIALS_FILE
-python3 01-interface-inventory.py AGENT CREDENTIALS_FILE [--backend subprocess|pysnmp]
+./01-interface-inventory.sh CREDENTIALS_FILE AGENT
+python3 01-interface-inventory.py CREDENTIALS_FILE AGENT [--backend subprocess|pysnmp]
 ```
 
-`AGENT` is `host:port`, e.g. `127.0.0.1:11161` against [the offline lab](../../docs/08-the-offline-lab.md).
 `CREDENTIALS_FILE` is the same `KEY=VALUE` file [`docs/05`](../../docs/05-walking-with-net-snmp.md)
 and [`docs/06`](../../docs/06-walking-with-python.md) describe; see
-[`lib/snmp_credentials.example`](../../lib/snmp_credentials.example). Neither script
-accepts a community string or a passphrase as an argument. That is not because it would
+[`lib/snmp_credentials.example`](../../lib/snmp_credentials.example). `AGENT` is
+`host:port`, e.g. `127.0.0.1:11161` against [the offline lab](../../docs/08-the-offline-lab.md).
+Neither script accepts a community string or a passphrase as an argument. That is not because it would
 show up in a process listing. net-snmp overwrites its own arguments while parsing them,
 so a `ps` run a moment later shows nothing there. The real exposure is shell history, plus
 whatever execve auditing or `set -x` records at the instant the process starts. `docs/05`
@@ -91,7 +91,7 @@ vendor/type string), `ifName` (the short CLI-style name), `ifAlias` (the operato
 description), and both `ifAdminStatus` and `ifOperStatus`, resolved to their label.
 
 ```
-$ ./01-interface-inventory.sh 127.0.0.1:11161 creds/lab.env
+$ ./01-interface-inventory.sh creds/lab.env 127.0.0.1:11161
 ifIndex  ifDescr                  ifName   ifAlias                             adminStatus/operStatus
 1        GigabitEthernet1/0/1     Gi1/0/1  DATA - access                       up/up
 ...
@@ -124,7 +124,7 @@ same way because `EtherLike-MIB` here is either fully populated or fully absent,
 two probes can disagree on hardware that only partly implements it.
 
 ```
-$ ./02-error-counters.sh 127.0.0.1:11161 creds/lab.env
+$ ./02-error-counters.sh creds/lab.env 127.0.0.1:11161
 ifIndex  ifDescr               ifInErrors  ifOutErrors  ifInDiscards  ifOutDiscards  dot3StatsFCSErrors
 3        GigabitEthernet1/0/3  47          3            12            0              41
 ```
@@ -145,7 +145,7 @@ is cited in `reference/oids.csv`, but this fixture, matching
 populate it. That is a genuinely unsupported branch, not a placeholder.
 
 ```
-$ ./03-vlan-membership.sh 127.0.0.1:11161 creds/lab.env
+$ ./03-vlan-membership.sh creds/lab.env 127.0.0.1:11161
 vlan-membership: Q-BRIDGE-MIB::dot1qVlanStaticName is unsupported on this agent; CISCO-VLAN-MEMBERSHIP-MIB used instead
 ifIndex  ifDescr               vmVlan  vmVlanType  vmPortStatus
 1        GigabitEthernet1/0/1  10      static      active
@@ -167,7 +167,7 @@ octets, whether a transport failure or a genuinely missing instance, prints the 
 marker `FETCH-FAILED` instead of a truncated or blank list, with the reason on stderr.
 
 ```
-$ ./04-trunk-configuration.sh 127.0.0.1:11161 creds/lab.env
+$ ./04-trunk-configuration.sh creds/lab.env 127.0.0.1:11161
 ifIndex  ifDescr                  trunkStatus  nativeVlan  nativeVlanName  vlansEnabled
 17       TenGigabitEthernet1/1/1  trunking     99          MGMT-NATIVE     1,10,20,99
 18       TenGigabitEthernet1/1/2  trunking     99          MGMT-NATIVE     1,10,20,99
@@ -189,7 +189,7 @@ row's instance suffix are the address (see "the four objects that never answer",
 for why that GET would be redundant rather than impossible here).
 
 ```
-$ ./05-mac-address-table.sh 127.0.0.1:11161 creds/lab.env
+$ ./05-mac-address-table.sh creds/lab.env 127.0.0.1:11161
 macAddress         bridgePort  ifIndex   ifDescr                  status
 00:1a:6d:aa:bb:00  0           unmapped                           self
 aa:bb:cc:00:00:01  101         1         GigabitEthernet1/0/1     learned
@@ -220,7 +220,7 @@ by a route that never touches `dot1dBasePortIfIndex`, and `tests/test_use_cases_
 does exactly that.
 
 ```
-$ ./06-neighbor-discovery.sh 127.0.0.1:11161 creds/lab.env
+$ ./06-neighbor-discovery.sh creds/lab.env 127.0.0.1:11161
 protocol  ifIndex  ifDescr                  neighborId                neighborAddress    neighborPort             platform
 cdp       17       TenGigabitEthernet1/1/1  core-sw1.example.invalid  0a:00:00:01        TenGigabitEthernet1/1/3  cisco WS-C9500-24Y4C
 cdp       19       TenGigabitEthernet2/1/1  core-sw2.example.invalid  0a:00:00:02        TenGigabitEthernet1/1/4  cisco WS-C9500-24Y4C

@@ -9,11 +9,11 @@ transceiver. Run against the offline lab:
 $ lab/lab.sh up
 $ cp lib/snmp_credentials.example /tmp/creds.env    # fill in real credentials against a switch
 $ echo -e "SNMP_VERSION=2c\nSNMP_COMMUNITY=public" > /tmp/creds.env && chmod 600 /tmp/creds.env
-$ scripts/inventory-audit.sh /tmp/creds.env 127.0.0.1 11161
+$ scripts/inventory-audit.sh /tmp/creds.env 127.0.0.1:11161
 ```
 
 **Simulated.** Every value below came from the offline lab (`docs/08-the-offline-lab.md`),
-not a real Catalyst 9300. `scripts/inventory-audit.py /tmp/creds.env 127.0.0.1 11161`
+not a real Catalyst 9300. `scripts/inventory-audit.py /tmp/creds.env 127.0.0.1:11161`
 produces the identical report. `tests/test_inventory_audit.sh` diffs each script's output
 against a checked-in expected report, `tests/inventory-audit.expected`, and diffs the two
 scripts against each other as a second, independent check.

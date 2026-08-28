@@ -12,6 +12,7 @@ jobs:
       fail-fast: false
       matrix:
         image:
+          - registry.access.redhat.com/ubi8/ubi:latest
           - registry.access.redhat.com/ubi9/ubi:latest
           - registry.access.redhat.com/ubi10/ubi:latest
     steps:

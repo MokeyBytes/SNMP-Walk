@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """02-error-counters.py: which ports are actually erroring, and on what.
 
-Usage: 02-error-counters.py AGENT CREDENTIALS_FILE [--backend {subprocess,pysnmp}]
-    AGENT              host:port of the SNMP agent, e.g. 127.0.0.1:11161
+Usage: 02-error-counters.py CREDENTIALS_FILE AGENT [--backend {subprocess,pysnmp}]
     CREDENTIALS_FILE   a KEY=VALUE credentials file; see
                        lib/snmp_credentials.example and docs/06
+    AGENT              host:port of the SNMP agent, e.g. 127.0.0.1:11161
 
 One walk each of IF-MIB's ifInErrors/ifOutErrors/ifInDiscards/
 ifOutDiscards (RFC 2863) and EtherLike-MIB's dot3StatsFCSErrors
@@ -27,11 +27,11 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(REPO_ROOT))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from _lib import build_backend
 
 from lib.snmpaudit.backends import Row
-from lib.snmpaudit.backends.pysnmp_backend import PysnmpBackend
-from lib.snmpaudit.backends.subprocess_backend import SubprocessBackend
-from lib.snmpaudit.credentials import load_credentials
 from lib.snmpaudit.mib_support import Support, probe
 
 OID_IF_DESCR = "1.3.6.1.2.1.2.2.1.2"
@@ -47,23 +47,14 @@ def column(rows: list[Row], base_oid: str) -> dict[str, str]:
     return {row.oid[len(prefix) :]: row.value for row in rows if row.oid.startswith(prefix)}
 
 
-def build_backend(args: argparse.Namespace):
-    creds = load_credentials(args.credentials_file)
-    host, _, port_text = args.agent.rpartition(":")
-    port = int(port_text)
-    if args.backend == "pysnmp":
-        return PysnmpBackend(host, port, creds)
-    return SubprocessBackend(host, port, creds)
-
-
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("agent", metavar="AGENT")
     parser.add_argument("credentials_file", metavar="CREDENTIALS_FILE")
+    parser.add_argument("agent", metavar="AGENT")
     parser.add_argument("--backend", choices=("subprocess", "pysnmp"), default="subprocess")
     args = parser.parse_args(argv)
 
-    backend = build_backend(args)
+    backend = build_backend(args, "02-error-counters.py")
 
     descr = column(backend.walk(OID_IF_DESCR), OID_IF_DESCR)
     if not descr:

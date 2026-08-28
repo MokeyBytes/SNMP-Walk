@@ -18,10 +18,10 @@ its place in the tree, joined with:
 
 Usage::
 
-    inventory-audit.py CREDENTIALS_FILE [HOST] [PORT] [--backend {pysnmp,subprocess}]
+    inventory-audit.py CREDENTIALS_FILE AGENT [--backend {pysnmp,subprocess}]
 
-HOST defaults to $LAB_HOST or 127.0.0.1; PORT defaults to $LAB_PORT or
-11161, matching lab/lab.sh's own defaults. ``--backend`` defaults to
+AGENT is host:port, for example 127.0.0.1:11161 for the offline lab.
+``--backend`` defaults to
 ``pysnmp`` (lib.snmpaudit.backends.pysnmp_backend.PysnmpBackend); pass
 ``subprocess`` to use lib.snmpaudit.backends.subprocess_backend.SubprocessBackend
 instead, on a host where installing packages is not an option (decision 6).
@@ -42,13 +42,13 @@ from __future__ import annotations
 
 import argparse
 import csv
-import os
 import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
+from lib.snmpaudit.argcheck import check_arg_order
 from lib.snmpaudit.credentials import load_credentials
 
 # ---------------------------------------------------------------------------
@@ -364,16 +364,22 @@ def _build_backend(name: str, host: str, port: int, credentials):
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Physical inventory audit against an SNMP agent.")
-    parser.add_argument("credentials_file")
-    parser.add_argument("host", nargs="?", default=os.environ.get("LAB_HOST", "127.0.0.1"))
-    parser.add_argument("port", nargs="?", type=int, default=int(os.environ.get("LAB_PORT", "11161")))
+    parser.add_argument("credentials_file", help="path to a KEY=VALUE credentials file")
+    parser.add_argument("agent", help="host:port of the agent, e.g. 127.0.0.1:11161")
     parser.add_argument("--backend", choices=("pysnmp", "subprocess"), default="pysnmp")
     args = parser.parse_args(argv)
 
+    check_arg_order(args.credentials_file, args.agent, "inventory-audit.py")
+
+    host, _, port_text = args.agent.rpartition(":")
+    if not host or not port_text.isdigit():
+        print(f"inventory-audit.py: AGENT must be host:port, got {args.agent!r}", file=sys.stderr)
+        return 1
+    port = int(port_text)
+
     credentials = load_credentials(args.credentials_file)
-    backend = _build_backend(args.backend, args.host, args.port, credentials)
-    agent = f"{args.host}:{args.port}"
-    report = InventoryAudit(backend).run(agent)
+    backend = _build_backend(args.backend, host, port, credentials)
+    report = InventoryAudit(backend).run(args.agent)
     sys.stdout.write(report)
     return 0
 

@@ -76,6 +76,31 @@ EOF
 chmod 600 "$CREDS"
 
 # ---------------------------------------------------------------------------
+# -1. use-cases/README.md's secret-exposure claim must state the same
+#     ordering docs/05 and use-cases/interfaces/README.md do (decision 90):
+#     the secret is captured at execve, before net-snmp's own argv scrub
+#     runs, so nothing about "never" or "before a ps can catch it" belongs
+#     here. Not lab-dependent; a document check.
+# ---------------------------------------------------------------------------
+
+echo "=== use-cases/README.md's secret-exposure claim matches docs/05's ordering, not a stronger one ==="
+UC_ROOT_README="$REPO_ROOT/use-cases/README.md"
+uc_root_readme_normalized="$(tr '\n' ' ' <"$UC_ROOT_README" | tr -s ' ')"
+if printf '%s' "$uc_root_readme_normalized" | grep -qF "before a \`ps\` can catch it"; then
+    fail "use-cases/README.md still claims the scrub beats ps to it, an ordering guarantee net-snmp does not give (docs/05 says the opposite: captured at execve, before the scrub)"
+elif printf '%s' "$uc_root_readme_normalized" | grep -qF "never in a process listing"; then
+    fail "use-cases/README.md still says the secret is 'never' in a process listing, dropping docs/05's hedge"
+else
+    pass "use-cases/README.md does not overstate the process-listing ordering"
+fi
+if printf '%s' "$uc_root_readme_normalized" | grep -qF "shows nothing there" && \
+   printf '%s' "$uc_root_readme_normalized" | grep -qF "execve auditing"; then
+    pass "use-cases/README.md states the mechanism the way use-cases/interfaces/README.md and docs/05 do"
+else
+    fail "use-cases/README.md is missing the corrected mechanism wording ('shows nothing there' / 'execve auditing')"
+fi
+
+# ---------------------------------------------------------------------------
 # 0. The lab must already be reachable, or nothing below means anything.
 # ---------------------------------------------------------------------------
 
@@ -140,13 +165,13 @@ run_pair() {
     sh_out="$WORK_DIR/$name.sh.out"
     py_out="$WORK_DIR/$name.py.out"
 
-    if "$UC_DIR/$name.sh" "$AGENT" "$CREDS" >"$sh_out" 2>"$WORK_DIR/$name.sh.err"; then
+    if "$UC_DIR/$name.sh" "$CREDS" "$AGENT" >"$sh_out" 2>"$WORK_DIR/$name.sh.err"; then
         pass "$name.sh ran against the lab"
     else
         fail "$name.sh exited non-zero against the lab: $(cat "$WORK_DIR/$name.sh.err")"
     fi
 
-    if python3 "$UC_DIR/$name.py" "$AGENT" "$CREDS" >"$py_out" 2>"$WORK_DIR/$name.py.err"; then
+    if python3 "$UC_DIR/$name.py" "$CREDS" "$AGENT" >"$py_out" 2>"$WORK_DIR/$name.py.err"; then
         pass "$name.py (subprocess backend) ran against the lab"
     else
         fail "$name.py exited non-zero against the lab: $(cat "$WORK_DIR/$name.py.err")"
@@ -160,7 +185,7 @@ run_pair() {
 
     if [[ "$PYSNMP_AVAILABLE" -eq 1 ]]; then
         pysnmp_out="$WORK_DIR/$name.pysnmp.out"
-        if python3 "$UC_DIR/$name.py" "$AGENT" "$CREDS" --backend pysnmp \
+        if python3 "$UC_DIR/$name.py" "$CREDS" "$AGENT" --backend pysnmp \
             >"$pysnmp_out" 2>"$WORK_DIR/$name.pysnmp.err"; then
             if diff -u "$sh_out" "$pysnmp_out" >"$WORK_DIR/$name.pysnmp.diff" 2>&1; then
                 pass "$name.py --backend pysnmp agrees with $name.sh too"
@@ -300,7 +325,7 @@ if [[ -n "$SIDE" ]]; then
     SIDE_PORT="${SIDE#* }"
     NOETHER_OUT="$WORK_DIR/02-error-counters.noetherlike.out"
     NOETHER_ERR="$WORK_DIR/02-error-counters.noetherlike.err"
-    "$UC_DIR/02-error-counters.sh" "127.0.0.1:${SIDE_PORT}" "$CREDS" \
+    "$UC_DIR/02-error-counters.sh" "$CREDS" "127.0.0.1:${SIDE_PORT}" \
         >"$NOETHER_OUT" 2>"$NOETHER_ERR"
     if grep -q "EtherLike-MIB::dot3StatsFCSErrors is unsupported" "$NOETHER_ERR"; then
         pass "02-error-counters.sh reports EtherLike-MIB unsupported, not silence, against an agent with no EtherLike-MIB data at all"
@@ -410,7 +435,7 @@ if [[ -n "$SIDE" ]]; then
     SIDE_PORT="${SIDE#* }"
     NOVLANS_OUT="$WORK_DIR/04-trunk-configuration.novlans.out"
     NOVLANS_ERR="$WORK_DIR/04-trunk-configuration.novlans.err"
-    "$UC_DIR/04-trunk-configuration.sh" "127.0.0.1:${SIDE_PORT}" "$CREDS" \
+    "$UC_DIR/04-trunk-configuration.sh" "$CREDS" "127.0.0.1:${SIDE_PORT}" \
         >"$NOVLANS_OUT" 2>"$NOVLANS_ERR"
     if [[ "$(field "$NOVLANS_OUT" 1 17 6 2>/dev/null)" == "FETCH-FAILED" ]]; then
         pass "04-trunk-configuration.sh prints FETCH-FAILED, not a blank list, when vlanTrunkPortVlansEnabled is genuinely missing"
@@ -582,7 +607,7 @@ for recipe_sh in "$UC_DIR"/0[1-6]-*.sh; do
     recipe_name="$(basename "$recipe_sh" .sh)"
     CRED_TMPDIR="$WORK_DIR/decision66-$recipe_name"
     mkdir -p "$CRED_TMPDIR"
-    if TMPDIR="$CRED_TMPDIR" "$recipe_sh" "$AGENT" "$CREDS" \
+    if TMPDIR="$CRED_TMPDIR" "$recipe_sh" "$CREDS" "$AGENT" \
         >"$WORK_DIR/decision66-$recipe_name.out" 2>"$WORK_DIR/decision66-$recipe_name.err"; then
         LEFTOVER="$(find "$CRED_TMPDIR" -mindepth 1 2>/dev/null)"
         if [[ -z "$LEFTOVER" ]]; then

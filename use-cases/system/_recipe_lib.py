@@ -41,6 +41,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
+from lib.snmpaudit.argcheck import check_arg_order
 from lib.snmpaudit.backends import Row, WalkError
 from lib.snmpaudit.backends.subprocess_backend import SubprocessBackend
 from lib.snmpaudit.credentials import CredentialsError, load_credentials
@@ -52,11 +53,11 @@ _ENUMS_CSV = REPO_ROOT / "reference" / "enums.csv"
 def parse_args(description: str) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=description)
     parser.add_argument(
-        "agent", help="host:port of the SNMP agent, e.g. 127.0.0.1:11161 for the offline lab"
-    )
-    parser.add_argument(
         "credentials",
         help="path to a credentials file in the format lib/snmp_common.sh reads",
+    )
+    parser.add_argument(
+        "agent", help="host:port of the SNMP agent, e.g. 127.0.0.1:11161 for the offline lab"
     )
     parser.add_argument(
         "--backend",
@@ -68,6 +69,7 @@ def parse_args(description: str) -> argparse.Namespace:
 
 
 def connect(args: argparse.Namespace):
+    check_arg_order(args.credentials, args.agent, Path(sys.argv[0]).name)
     host, sep, port_text = args.agent.rpartition(":")
     if not sep:
         raise SystemExit(f"AGENT must be host:port, got {args.agent!r}")

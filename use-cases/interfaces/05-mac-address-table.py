@@ -2,10 +2,10 @@
 """05-mac-address-table.py: what is learned where, resolved to real
 interfaces.
 
-Usage: 05-mac-address-table.py AGENT CREDENTIALS_FILE [--backend {subprocess,pysnmp}]
-    AGENT              host:port of the SNMP agent, e.g. 127.0.0.1:11161
+Usage: 05-mac-address-table.py CREDENTIALS_FILE AGENT [--backend {subprocess,pysnmp}]
     CREDENTIALS_FILE   a KEY=VALUE credentials file; see
                        lib/snmp_credentials.example and docs/06
+    AGENT              host:port of the SNMP agent, e.g. 127.0.0.1:11161
 
 One walk of BRIDGE-MIB's dot1dTpFdbTable (RFC 4188). Bridge port is not
 ifIndex: dot1dTpFdbPort returns a dot1dBasePort, the bridge's own
@@ -46,11 +46,11 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(REPO_ROOT))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from _lib import build_backend
 
 from lib.snmpaudit.backends import Row
-from lib.snmpaudit.backends.pysnmp_backend import PysnmpBackend
-from lib.snmpaudit.backends.subprocess_backend import SubprocessBackend
-from lib.snmpaudit.credentials import load_credentials
 
 OID_IF_DESCR = "1.3.6.1.2.1.2.2.1.2"
 OID_DOT1D_BASE_PORT_IF_INDEX = "1.3.6.1.2.1.17.1.4.1.2"
@@ -74,23 +74,14 @@ def mac_from_index_suffix(suffix: str) -> str:
     return ":".join(f"{int(octet):02x}" for octet in suffix.split("."))
 
 
-def build_backend(args: argparse.Namespace):
-    creds = load_credentials(args.credentials_file)
-    host, _, port_text = args.agent.rpartition(":")
-    port = int(port_text)
-    if args.backend == "pysnmp":
-        return PysnmpBackend(host, port, creds)
-    return SubprocessBackend(host, port, creds)
-
-
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("agent", metavar="AGENT")
     parser.add_argument("credentials_file", metavar="CREDENTIALS_FILE")
+    parser.add_argument("agent", metavar="AGENT")
     parser.add_argument("--backend", choices=("subprocess", "pysnmp"), default="subprocess")
     args = parser.parse_args(argv)
 
-    backend = build_backend(args)
+    backend = build_backend(args, "05-mac-address-table.py")
 
     descr = column(backend.walk(OID_IF_DESCR), OID_IF_DESCR)
     base_port_ifindex = column(
