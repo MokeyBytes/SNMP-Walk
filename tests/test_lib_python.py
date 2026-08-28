@@ -707,17 +707,33 @@ class PysnmpTargetErrorTests(unittest.TestCase):
 
 class ErrorTranslationTests(unittest.TestCase):
     """Capability 4: translate a failure into a diagnosis, from either
-    backend's own error shape. Table-driven over every pattern and every
-    pysnmp indication class this module maps, so a deleted mapping shows
-    up as a specific failure rather than a coincidentally-passing one."""
+    backend's own error shape.
 
-    # Every (substring, must-contain) pair in errors._CLI_TEXT_PATTERNS,
-    # driven straight from the module's own table rather than duplicated
-    # here, so a deleted or reworded entry is caught by construction.
-    def test_every_cli_text_pattern_translates_to_its_own_message(self):
-        for pattern, expected_message in errors._CLI_TEXT_PATTERNS:
-            with self.subTest(pattern=pattern):
-                self.assertEqual(errors.diagnose(pattern), expected_message)
+    Table-driven, but the expected substrings below are written out by
+    hand rather than pulled from errors._CLI_TEXT_PATTERNS or
+    errors._PYSNMP_INDICATION_MESSAGES: a test that reads its own
+    expectations from the table under test cannot fail when an entry is
+    deleted from that table, since the deleted entry disappears from both
+    sides at once. Hand-written pairs, plus an explicit check that the
+    result is not the generic "Unclassified" fallback, catch that.
+    """
+
+    # (raw net-snmp stderr text, a substring its diagnosis must contain)
+    CLI_PATTERN_EXPECTATIONS: ClassVar[list[tuple[str, str]]] = [
+        ("Timeout: No Response from 127.0.0.1:11161.", "credentials file"),
+        ("snmpget: Unknown user name (noSuchName)", "SNMPv3 user"),
+        ("Unknown Community (there is no community with this name)", "community string"),
+        ("Authentication failure (incorrect password, community or key)", "digest did not match"),
+        ("Decryption error", "privacy"),
+        ("No response from 127.0.0.1:11161", "credentials file"),
+    ]
+
+    def test_every_cli_text_pattern_translates_to_a_specific_diagnosis(self):
+        for raw, expected_substring in self.CLI_PATTERN_EXPECTATIONS:
+            with self.subTest(raw=raw):
+                message = errors.diagnose(raw)
+                self.assertIn(expected_substring, message)
+                self.assertNotIn("Unclassified", message)
 
     def test_translates_an_unclassified_cli_error_without_losing_it(self):
         message = errors.diagnose("some net-snmp error nobody mapped yet")
@@ -726,15 +742,38 @@ class ErrorTranslationTests(unittest.TestCase):
     def test_none_indication_is_not_an_error(self):
         self.assertEqual(errors.diagnose(None), "No error.")
 
+    # (pysnmp.proto.errind class name, a substring its diagnosis must contain)
+    PYSNMP_INDICATION_EXPECTATIONS: ClassVar[list[tuple[str, str]]] = [
+        ("RequestTimedOut", "credentials file"),
+        ("UnknownCommunityName", "community string"),
+        ("UnknownUserName", "SNMPv3 user"),
+        ("WrongDigest", "digest did not match"),
+        ("AuthenticationFailure", "digest did not match"),
+        ("DecryptionError", "privacy"),
+        ("EncryptionError", "privacy"),
+        ("UnsupportedAuthProtocol", "authentication protocol"),
+        ("UnsupportedPrivProtocol", "privacy protocol"),
+        ("UnsupportedSecurityLevel", "security level"),
+        ("NotInTimeWindow", "time window"),
+        ("UnknownEngineID", "engine ID"),
+        ("EngineIDMismatch", "engine ID"),
+        ("NoSuchView", "view"),
+        ("NotInView", "view"),
+        ("NoAccessEntry", "authorised"),
+        ("NoGroupName", "VACM group"),
+    ]
+
     @unittest.skipUnless(PYSNMP_AVAILABLE, "pysnmp is not installed; pip install -r requirements.txt")
-    def test_every_pysnmp_indication_class_translates_to_its_own_message(self):
+    def test_every_pysnmp_indication_class_translates_to_a_specific_diagnosis(self):
         from pysnmp.proto import errind
 
-        for class_name, expected_message in errors._PYSNMP_INDICATION_MESSAGES.items():
+        for class_name, expected_substring in self.PYSNMP_INDICATION_EXPECTATIONS:
             with self.subTest(class_name=class_name):
                 indication_class = getattr(errind, class_name)
                 indication = indication_class(f"synthetic {class_name} for this test")
-                self.assertEqual(errors.diagnose(indication), expected_message)
+                message = errors.diagnose(indication)
+                self.assertIn(expected_substring, message)
+                self.assertNotIn("Unclassified", message)
 
     @unittest.skipUnless(PYSNMP_AVAILABLE, "pysnmp is not installed; pip install -r requirements.txt")
     def test_unrecognised_pysnmp_indication_keeps_its_own_message(self):
