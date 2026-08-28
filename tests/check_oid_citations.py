@@ -53,9 +53,12 @@ import csv
 import fnmatch
 import os
 import re
-import subprocess
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from tests._scan_scope import scan_scope
 
 # Dotted-decimal OID, rooted at 1.3.6.1 (the standard internet subtree) or
 # at 1.0.8802 (LLDP-MIB's IEEE-assigned root). Requires at least seven arcs
@@ -270,79 +273,22 @@ def is_excepted(oid: str, exception_patterns: list[str]) -> bool:
     return any(fnmatch.fnmatchcase(oid, pattern) for pattern in exception_patterns)
 
 
-def _git_scoped_files(root: Path) -> list[Path] | None:
-    """The files git considers in scope under root: tracked plus
-    untracked-but-not-ignored, as absolute paths. Returns None, meaning
-    "not applicable", when root is not inside a git work tree or git is
-    not available on PATH at all, so the caller can fall back to the full
-    walk rather than treating either case as an error.
-
-    Asks git rather than reimplementing ignore semantics: a partial
-    reimplementation of .gitignore is worse than an honest fallback. Uses
-    -z (NUL-separated output) and passes root via -C rather than through a
-    shell, so a repository path or a tracked file's own path containing a
-    space is handled correctly."""
-    try:
-        probe = subprocess.run(
-            ["git", "-C", str(root), "rev-parse", "--is-inside-work-tree"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-    except OSError:
-        return None
-    if probe.returncode != 0 or probe.stdout.strip() != "true":
-        return None
-
-    try:
-        listing = subprocess.run(
-            [
-                "git",
-                "-C",
-                str(root),
-                "ls-files",
-                "--cached",
-                "--others",
-                "--exclude-standard",
-                "-z",
-            ],
-            capture_output=True,
-            check=False,
-        )
-    except OSError:
-        return None
-    if listing.returncode != 0:
-        return None
-
-    return [
-        root / os.fsdecode(relative)
-        for relative in listing.stdout.split(b"\x00")
-        if relative
-    ]
-
-
 def iter_scanned_files(root: Path) -> tuple[str, list[Path]]:
-    """Return (scan_mode, files). scan_mode is "git" when root is inside a
-    git work tree and git is available, in which case files is exactly the
-    git-scoped set from _git_scoped_files: tracked plus
-    untracked-but-not-ignored, so a gitignored directory is never scanned.
-    Otherwise scan_mode is "walk" and files is every file under root,
-    skipping .git/, matching the checker's original behaviour. Either way
-    there is no extension allowlist: an unrecognised extension, or no
-    extension at all, is scanned exactly like any other text file. Whether
-    a given file looks binary or fails to decode is decided when it is
-    read, not here, so there is one place that answers that question
-    rather than two."""
+    """Return (mode_description, files): every file this checker should
+    scan under root, plus a description of which scan produced them. The
+    git-vs-walk decision itself is tests/_scan_scope.py's, shared with
+    check_links.py (decision 71); this function applies the checker's own
+    remaining rules on top: no extension allowlist (an unrecognised
+    extension, or none at all, is scanned exactly like any other text
+    file), directories are dropped, this script's own source and the
+    always-excluded reference files are skipped, and .git/ is never
+    descended into even by the walk fallback. Whether a given file looks
+    binary or fails to decode is decided when it is read, not here, so
+    there is one place that answers that question rather than two."""
     excluded = {(root / rel).resolve() for rel in ALWAYS_EXCLUDED_RELATIVE_PATHS}
     checker_path = Path(__file__).resolve()
 
-    git_files = _git_scoped_files(root)
-    if git_files is not None:
-        scan_mode = "git"
-        candidates = sorted(git_files)
-    else:
-        scan_mode = "walk"
-        candidates = sorted(root.rglob("*"))
+    mode_description, candidates = scan_scope(root)
 
     files: list[Path] = []
     for path in candidates:
@@ -354,7 +300,7 @@ def iter_scanned_files(root: Path) -> tuple[str, list[Path]]:
         if resolved == checker_path or resolved in excluded:
             continue
         files.append(path)
-    return scan_mode, files
+    return mode_description, files
 
 
 def find_symlinked_dirs(root: Path) -> list[Path]:
@@ -428,7 +374,7 @@ def check(root: Path) -> int:
     binary_file_count = 0
     undecodable_files: list[Path] = []
 
-    scan_mode, scanned_files = iter_scanned_files(root)
+    mode_description, scanned_files = iter_scanned_files(root)
 
     for path in scanned_files:
         text, is_binary = _read_scannable_text(path)
@@ -464,11 +410,6 @@ def check(root: Path) -> int:
             files_with_oids += 1
 
     symlinked_dirs = find_symlinked_dirs(root)
-    mode_description = (
-        "git-tracked files only, ignored paths excluded"
-        if scan_mode == "git"
-        else "full filesystem walk, no git work tree found"
-    )
 
     if findings or undecodable_files:
         print(
