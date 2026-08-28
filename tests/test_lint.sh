@@ -31,12 +31,18 @@ summary() {
     [[ "$FAIL" -eq 0 ]]
 }
 
-if ! command -v shellcheck >/dev/null 2>&1 || ! command -v ruff >/dev/null 2>&1; then
-    echo "SKIP: test_lint.sh needs both shellcheck and ruff on PATH to prove" >&2
-    echo "  make lint actually catches a genuine finding (CONTRIBUTING.md" >&2
-    echo "  explains how to get both; this repository installs nothing for" >&2
-    echo "  you -- decision 50)." >&2
-    echo "test_lint.sh: 0 passed, 0 failed (skipped: shellcheck and/or ruff not on PATH)"
+MISSING_TOOLS=""
+command -v shellcheck >/dev/null 2>&1 || MISSING_TOOLS="$MISSING_TOOLS shellcheck"
+command -v ruff >/dev/null 2>&1 || MISSING_TOOLS="$MISSING_TOOLS ruff"
+if [[ -n "$MISSING_TOOLS" ]]; then
+    echo "SKIP: test_lint.sh needs$MISSING_TOOLS on PATH to prove make lint" >&2
+    echo "  actually catches a genuine finding (CONTRIBUTING.md explains how" >&2
+    echo "  to get both; this repository installs nothing for you -- decision 50)." >&2
+    # Deliberately not "0 passed, 0 failed": that reads exactly like a
+    # clean run of a suite that examined something, which is the shape
+    # decision 96/97 both call a failed check wearing a passing check's
+    # clothes. This suite ran zero of its checks, and says so.
+    echo "test_lint.sh: SKIPPED --$MISSING_TOOLS not on PATH; 0 checks run"
     exit 0
 fi
 
@@ -59,8 +65,13 @@ import os
 x=1
 EOF
 
-if [[ -d "$NO_GIT_DIR/.git" ]]; then
-    fail "test setup error: $NO_GIT_DIR unexpectedly has a .git directory"
+# git -C ... rev-parse --is-inside-work-tree, not [[ -d "$NO_GIT_DIR/.git" ]]:
+# the latter only ever sees a .git directly inside $NO_GIT_DIR, so it
+# cannot detect the case that actually matters here -- $TMPDIR itself
+# sitting inside an ancestor repository -- which is exactly the ownership
+# question this test's own scenario depends on getting right.
+if [[ "$(git -C "$NO_GIT_DIR" rev-parse --is-inside-work-tree 2>/dev/null)" == "true" ]]; then
+    fail "test setup error: $NO_GIT_DIR unexpectedly sits inside a git work tree"
 else
     LINT_OUT="$WORK_DIR/no-git-lint.out"
     if ( cd "$NO_GIT_DIR" && make lint ) >"$LINT_OUT" 2>&1; then
@@ -72,6 +83,11 @@ else
         pass "make lint names the fallback scan mode (find) it used when git failed"
     else
         fail "make lint's output does not name which scan mode ran: $(cat "$LINT_OUT")"
+    fi
+    if grep -qi 'fatal:' "$LINT_OUT"; then
+        pass "make lint prints git's own stderr (the actual reason ls-files failed), not just a guessed mode string"
+    else
+        fail "make lint's output does not include git's own stderr under the mode line: $(cat "$LINT_OUT")"
     fi
 fi
 
@@ -100,7 +116,53 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# 3. Inside this real repository, make lint must still pass: the fix must
+# 3. Outside a git work tree, with a lint-failing file sitting inside a
+#    directory the fallback must prune (decision 97): the gate must stay
+#    green. Reproduces the real trigger measured against the main working
+#    copy -- git ls-files gives dozens of files, the bare find fallback
+#    gave hundreds, almost all of them inside lab/.venv -- without
+#    depending on a real virtualenv actually being present.
+# ---------------------------------------------------------------------------
+IGNORED_DIR="$WORK_DIR/no-git-ignored"
+mkdir -p "$IGNORED_DIR"
+cp "$REPO_ROOT/Makefile" "$IGNORED_DIR/Makefile"
+cat > "$IGNORED_DIR/good.sh" <<'EOF'
+#!/bin/bash
+set -euo pipefail
+echo "hi"
+EOF
+chmod +x "$IGNORED_DIR/good.sh"
+cat > "$IGNORED_DIR/good.py" <<'EOF'
+x = 1
+print(x)
+EOF
+mkdir -p "$IGNORED_DIR/lab/.venv/bin" "$IGNORED_DIR/.venv/lib" "$IGNORED_DIR/mibs/downloaded"
+cat > "$IGNORED_DIR/lab/.venv/bin/vendored.py" <<'EOF'
+import os
+x=1
+EOF
+cat > "$IGNORED_DIR/.venv/lib/vendored.py" <<'EOF'
+import os
+y=1
+EOF
+cat > "$IGNORED_DIR/mibs/downloaded/vendored.py" <<'EOF'
+import os
+z=1
+EOF
+
+if ( cd "$IGNORED_DIR" && make lint ) >"$WORK_DIR/ignored-lint.out" 2>&1; then
+    pass "make lint's find fallback prunes lab/.venv, .venv, and mibs/downloaded rather than linting the vendored files inside them"
+else
+    fail "make lint failed outside a git work tree with only ignorable directories containing lint-failing files: $(cat "$WORK_DIR/ignored-lint.out")"
+fi
+if grep -q 'vendored.py' "$WORK_DIR/ignored-lint.out"; then
+    fail "make lint's find fallback scanned a file inside an ignorable directory: $(cat "$WORK_DIR/ignored-lint.out")"
+else
+    pass "make lint's find fallback never names a file inside an ignorable directory"
+fi
+
+# ---------------------------------------------------------------------------
+# 4. Inside this real repository, make lint must still pass: the fix must
 #    not turn a clean, git-scoped tree red.
 # ---------------------------------------------------------------------------
 if ( cd "$REPO_ROOT" && make lint ) >"$WORK_DIR/repo-lint.out" 2>&1; then
