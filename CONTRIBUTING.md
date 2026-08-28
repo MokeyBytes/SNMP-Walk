@@ -43,23 +43,45 @@ rather than through `make test`.
 
 ## `pysnmp` on a developer machine (decision 77)
 
-Three suites read `pysnmp`-backed code paths, and they don't currently agree on what to
-do when it isn't installed: `tests/test_lib_python.py` and `tests/test_inventory_audit.sh`
-both exit non-zero and name what they skipped, while `tests/test_use_cases_interfaces.sh`
-skips that one comparison and still exits zero. `.github/workflows/ci.yml` always
-installs `requirements.txt`, so the inconsistency never surfaces there. On a developer
-machine, it will, unless you do the same:
+`pysnmp` is a genuinely optional dependency, and all three suites that read
+`pysnmp`-backed code paths — `tests/test_lib_python.py`, `tests/test_inventory_audit.sh`,
+and `tests/test_use_cases_interfaces.sh` — agree on what to do when it isn't installed:
+skip the cases that need it, name every one they skipped, and still exit zero. A red run
+therefore always means something is actually broken, never merely uninstalled.
 
 - **Install it** (`.venv/bin/pip install -r requirements.txt`, which already pins
-  `pysnmp`, `pysmi`, and `pyasn1`). This is the recommended default: `make test` then
-  behaves exactly like CI, every suite runs every case, and the question above never
-  comes up.
-- **Or run without it deliberately.** Set `SNMPAUDIT_ALLOW_UNVERIFIED=1` before `make
-  test` (or before invoking a suite directly) and the two suites that would otherwise
-  fail outright report what they skipped and exit on the cases that did run instead,
-  matching the third suite's own behaviour. Don't set it by accident and read a genuine
-  failure as an install gap; it changes what "green" means for those two suites, not
-  what they check when they do run.
+  `pysnmp`, `pysmi`, and `pyasn1`) to get full coverage on your own machine. This is the
+  recommended default: `make test` then behaves exactly like CI (`.github/workflows/ci.yml`
+  always installs `requirements.txt`), and every suite runs every case.
+- **Or don't.** `make test` still passes; each suite prints an `UNVERIFIED`/`SKIP` line
+  naming the pysnmp-backed classes or comparisons it didn't run, so the gap stays visible
+  in the output rather than silently missing coverage.
+
+The lab being unreachable is a different situation, not covered by the above: most of
+what these suites check depends on it, so a suite with no lab running still fails loudly
+by default (`lab/lab.sh up` first — see "Running the checks," above). Set
+`SNMPAUDIT_ALLOW_UNVERIFIED=1` if you deliberately want to run `tests/test_lib_python.py`
+with no lab up, exercising only its pure-logic cases; the same `UNVERIFIED` message still
+prints, so that gap stays visible too.
+
+## When a citation looks stale: `tests/check_external_urls.py`
+
+`tests/check_links.py` (part of `make check`) only checks this repository's own
+relative links, on purpose (decision 85): a transient network failure must never redden
+a merge. The external URLs a citation actually depends on — `reference/oids.csv`'s
+`source_url` column, above all, plus the RFC/IANA/vendor links quoted in prose — get a
+second, separate checker instead, and it is never called from `make check`, `make
+lint`, or CI:
+
+```
+python3 tests/check_external_urls.py
+```
+
+It finds every distinct `http(s)://` URL in a tracked file, issues a `HEAD` request
+(retrying as `GET` when a host rejects `HEAD`), and reports each one `REACHABLE`,
+`MOVED`, or `DEAD`, with the file and line it was first found at. Run it by hand when a
+citation looks stale, or periodically, rather than routinely: it makes real network
+calls and its result depends on the state of servers this repository does not control.
 
 ## Tests are standard-library `unittest`, not `pytest`
 
