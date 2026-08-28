@@ -34,12 +34,14 @@ are the only network access anything in tests/ performs.
 
 from __future__ import annotations
 
+import ipaddress
 import re
 import sys
 import urllib.error
 import urllib.request
 from collections.abc import Callable
 from pathlib import Path
+from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -54,19 +56,65 @@ DEFAULT_TIMEOUT = 10
 # span). A comma ends the match outright, not merely trims from the end:
 # reference/oids.csv's own source_url column is immediately followed by
 # ",no" or ",yes" (the table_root column) with no space, and a comma is
-# not otherwise a character any URL in this repository uses. '$', '{'
-# and '}' end it too: mibs/fetch-mibs.sh embeds its default URL directly
-# inside a shell parameter expansion (`${VAR:-https://.../v2}`), and
-# excluding those recovers the real, checkable URL from that shape
-# instead of sweeping the closing brace in as though it were part of the
-# path.
-URL_PATTERN = re.compile(r"https?://[^\s<>\"'),\]`${}]+")
+# not otherwise a character any URL in this repository uses. '$', '{',
+# '}' and '\' are excluded too, but for a different reason than the rest
+# of the class: those four characters mark a match as sitting inside a
+# shell parameter expansion (`${VAR:-https://.../v2}`) or a string
+# escape (a literal "\n" in a source file, not a real line break), so the
+# character right after wherever the match stops is inspected below and
+# the whole match is discarded rather than reported truncated (decision
+# 98) -- a shorter URL that happens to 404 is a worse answer than no
+# answer at all.
+URL_PATTERN = re.compile(r"https?://[^\s<>\"'),\]`${}\\]+")
+
+# The set of characters that, found immediately after a match, mean the
+# match abutted a shell expansion, a string escape, or an angle-bracket
+# placeholder (docs/07's own `.../v2/<MODULE>.my` convention) rather than
+# ending where the URL actually ends. See URL_PATTERN's comment.
+ABUTTING_EXPANSION_OR_ESCAPE = set("${}\\<")
 
 # Stripped from the end of a match after the fact: punctuation that is
 # legitimately part of some URLs (a trailing '/' is common and kept) but
 # is overwhelmingly sentence or markup punctuation when it trails one,
 # e.g. "see https://example.invalid/page." or "(https://example.invalid)".
 TRAILING_PUNCTUATION = ".,;:!?`"
+
+# RFC 2606 reserves these for documentation and examples: never real,
+# never fetchable, and exactly what this checker's own test fixtures use
+# for a URL that must be found by extraction but must never be dialled.
+# A citation that genuinely uses one of these would be a defect in the
+# citation, not something worth a network round trip to confirm is dead.
+RESERVED_DOMAINS = {"example.com", "example.net", "example.org"}
+RESERVED_TLDS = {"test", "example", "invalid", "localhost"}
+
+
+def _is_reserved_or_private(url: str) -> bool:
+    """True for a URL this checker must never report at all: an RFC 2606
+    reserved documentation domain (or TLD), a loopback address, or an
+    RFC 1918 private address. These are never real citations -- they are
+    either this suite's own hermetic test fixtures or a local throwaway
+    endpoint a fixture happens to embed -- and reporting them as findings
+    is exactly the "scans its own test file" defect decision 93 and 98
+    name."""
+    try:
+        hostname = urlsplit(url).hostname
+    except ValueError:
+        return False
+    if not hostname:
+        return False
+    hostname = hostname.lower()
+    if hostname in RESERVED_DOMAINS or any(
+        hostname.endswith("." + domain) for domain in RESERVED_DOMAINS
+    ):
+        return True
+    if hostname.rsplit(".", 1)[-1] in RESERVED_TLDS:
+        return True
+    try:
+        address = ipaddress.ip_address(hostname)
+    except ValueError:
+        return False
+    return address.is_loopback or address.is_private
+
 
 FetchFn = Callable[[str, str, float], tuple[int | None, str | None, str | None]]
 
@@ -107,17 +155,22 @@ def find_external_urls(root: Path) -> tuple[str, dict[str, tuple[Path, int]]]:
     """Return (mode_description, first_seen): every distinct http(s) URL
     found in a scanned file, mapped to the (path, line number) it was
     first found at. Scans the same file set check_oid_citations.py does
-    (tests/_scan_scope.py, decision 71), minus this script itself: no
-    extension allowlist, so a URL quoted in a CSV, a doc, or a script is
-    treated the same way."""
+    (tests/_scan_scope.py, decision 71), minus this script and its own
+    test file (whose illustrative URLs are fixtures, not citations -- the
+    same "does not grade its own fixtures" rule decision 93 states): no
+    extension allowlist otherwise, so a URL quoted in a CSV, a doc, or a
+    script is treated the same way."""
     mode_description, candidates = scan_scope(root)
-    checker_path = Path(__file__).resolve()
+    own_paths = {
+        Path(__file__).resolve(),
+        Path(__file__).resolve().parent / "test_check_external_urls.py",
+    }
 
     first_seen: dict[str, tuple[Path, int]] = {}
     for path in candidates:
         if not path.is_file():
             continue
-        if path.resolve() == checker_path:
+        if path.resolve() in own_paths:
             continue
         try:
             text = path.read_text(encoding="utf-8")
@@ -125,20 +178,38 @@ def find_external_urls(root: Path) -> tuple[str, dict[str, tuple[Path, int]]]:
             continue
         for lineno, line in enumerate(text.splitlines(), start=1):
             for match in URL_PATTERN.finditer(line):
+                end = match.end()
+                if end < len(line) and line[end] in ABUTTING_EXPANSION_OR_ESCAPE:
+                    # The match stopped only because it hit a shell
+                    # expansion or an escape, not because the URL itself
+                    # ended there. What is left is a prefix that resolves
+                    # to something else entirely (decision 98), so this
+                    # is skipped outright rather than reported truncated.
+                    continue
                 url = match.group(0).rstrip(TRAILING_PUNCTUATION)
+                if _is_reserved_or_private(url):
+                    continue
                 if url not in first_seen:
                     first_seen[url] = (path, lineno)
     return mode_description, first_seen
 
 
-def classify_url(url: str, fetch: FetchFn = _default_fetch) -> tuple[str, str]:
-    """Return (status, detail): status is "reachable", "moved" or "dead".
-    HEAD first, retried as GET only when the host answers 405 (method not
-    allowed) to HEAD -- some servers refuse HEAD outright but serve GET
-    fine, and treating that as dead would be wrong."""
-    status_code, final_url, error = fetch(url, "HEAD", DEFAULT_TIMEOUT)
+def classify_url(
+    url: str, fetch: FetchFn = _default_fetch, timeout: float = DEFAULT_TIMEOUT
+) -> tuple[str, str]:
+    """Return (status, detail): status is "reachable", "moved", "refused"
+    or "dead". HEAD first, retried as GET only when the host answers 405
+    (method not allowed) to HEAD -- some servers refuse HEAD outright but
+    serve GET fine, and treating that as dead would be wrong.
+
+    403 is reported as "refused", never "dead": a source that answers
+    with an explicit refusal is present and correct, only unreachable to
+    an automated request (decision 9's cisco.com, decision 99's Refused).
+    Collapsing it into "dead" tells a reader to go replace a citation
+    that is not broken."""
+    status_code, final_url, error = fetch(url, "HEAD", timeout)
     if status_code == 405:
-        status_code, final_url, error = fetch(url, "GET", DEFAULT_TIMEOUT)
+        status_code, final_url, error = fetch(url, "GET", timeout)
 
     if error is not None:
         return "dead", error
@@ -155,19 +226,30 @@ def classify_url(url: str, fetch: FetchFn = _default_fetch) -> tuple[str, str]:
         if final_url:
             detail += f", redirects to {final_url}"
         return "moved", detail
+    if status_code == 403:
+        return "refused", "HTTP 403, present and reachable by a person, refuses automation"
     detail = f"HTTP {status_code}"
     if redirected:
         detail += f" (after redirecting to {final_url})"
     return "dead", detail
 
 
-def check(root: Path, fetch: FetchFn = _default_fetch) -> int:
+def check(root: Path, fetch: FetchFn = _default_fetch, timeout: float = DEFAULT_TIMEOUT) -> int:
     mode_description, first_seen = find_external_urls(root)
 
-    counts = {"reachable": 0, "moved": 0, "dead": 0}
+    if not first_seen:
+        print(
+            f"check_external_urls: FAILED -- no external URL(s) found under "
+            f"{root} ({mode_description}); an empty result must never pass "
+            "as a clean run",
+            file=sys.stderr,
+        )
+        return 1
+
+    counts = {"reachable": 0, "moved": 0, "refused": 0, "dead": 0}
     for url in sorted(first_seen):
         path, lineno = first_seen[url]
-        status, detail = classify_url(url, fetch)
+        status, detail = classify_url(url, fetch, timeout)
         counts[status] += 1
         rel = path.relative_to(root)
         print(f"{status.upper():9s} {url} ({detail}) [{rel}:{lineno}]")
@@ -175,7 +257,7 @@ def check(root: Path, fetch: FetchFn = _default_fetch) -> int:
     print(
         f"\n{len(first_seen)} distinct external URL(s) checked ({mode_description}): "
         f"{counts['reachable']} reachable, {counts['moved']} moved, "
-        f"{counts['dead']} dead"
+        f"{counts['refused']} refused, {counts['dead']} dead"
     )
     return 1 if counts["dead"] else 0
 
@@ -184,13 +266,40 @@ def find_repo_root() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
+def _parse_args(argv: list[str]) -> tuple[str | None, float]:
+    """Return (root_arg, timeout): root_arg is the positional ROOT, or
+    None when omitted; timeout is DEFAULT_TIMEOUT unless overridden by
+    --timeout SECONDS."""
+    root_arg: str | None = None
+    timeout = DEFAULT_TIMEOUT
+    remaining = argv[1:]
+    i = 0
+    while i < len(remaining):
+        arg = remaining[i]
+        if arg == "--timeout":
+            i += 1
+            if i >= len(remaining):
+                raise ValueError("--timeout requires a SECONDS value")
+            timeout = float(remaining[i])
+        elif arg.startswith("--timeout="):
+            timeout = float(arg.split("=", 1)[1])
+        elif not arg.startswith("--"):
+            root_arg = arg
+        i += 1
+    return root_arg, timeout
+
+
 def main(argv: list[str]) -> int:
-    args = [a for a in argv[1:] if not a.startswith("--")]
-    root = Path(args[0]).resolve() if args else find_repo_root()
+    try:
+        root_arg, timeout = _parse_args(argv)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    root = Path(root_arg).resolve() if root_arg else find_repo_root()
     if not root.is_dir():
         print(f"error: {root} is not a directory", file=sys.stderr)
         return 2
-    return check(root)
+    return check(root, timeout=timeout)
 
 
 if __name__ == "__main__":
