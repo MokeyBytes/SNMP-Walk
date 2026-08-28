@@ -475,6 +475,69 @@ else
     fail "_pa_mac_count returned '$maccount_result' with BRIDGE-MIB supported, expected '7'"
 fi
 
+echo "=== a cache-shaped probe reports 'indeterminate', not 'unsupported', for a table this agent has nothing in (decision 72) ==="
+# Not exercised any other way in this file: this fixture's own CDP table
+# does have rows, so CISCO-CDP-MIB always probes 'supported' end to end.
+# Q-BRIDGE-MIB's dot1qVlanStaticName is the one object this lab genuinely
+# never answers (decision 16's own unsupported case, above), which makes
+# it a real stand-in for "this agent has nothing here": run through the
+# real _pa_probe/probe_cache_table, marked as a cache-shaped probe, the
+# outcome must be 'indeterminate', not a confident 'unsupported'.
+PROBE_FN_FILE="$WORK_DIR/pa_probe_fn.sh"
+awk '/^_pa_probe\(\) \{/,/^}/' "$BASH_AUDIT" > "$PROBE_FN_FILE"
+SYNTH_PROBE_MIB_SUPPORT="$WORK_DIR/synth_probe_mib_support.tsv"
+: > "$SYNTH_PROBE_MIB_SUPPORT"
+probe_result="$(
+    # A command-substitution subshell inherits this script's own EXIT/INT/
+    # TERM trap dispositions (its "cleanup", which stops the lab). Without
+    # clearing them first, snmp_build_args below chains its own credentials-
+    # cleanup onto that inherited trap (exactly as decision 66 asks a real
+    # consumer script to), and this subshell's own exit then fires
+    # "cleanup" early, stopping the lab mid-test. Cleared here because this
+    # subshell is a throwaway harness, not the script snmp_common.sh
+    # actually expects to own the process's exit.
+    trap - EXIT INT TERM
+    # shellcheck source=/dev/null
+    source "$REPO_ROOT/lib/snmp_common.sh"
+    snmp_load_credentials "$CREDS" >/dev/null
+    snmp_build_args >/dev/null
+    # Read only by _pa_probe, brought in by the source on the next line.
+    # shellcheck disable=SC2034
+    MIB_SUPPORT_FILE="$SYNTH_PROBE_MIB_SUPPORT"
+    # shellcheck disable=SC1090
+    source "$PROBE_FN_FILE"
+    _pa_probe "SOME-CACHE-MIB" "1.3.6.1.2.1.17.7.1.4.3.1.1" cache >/dev/null
+    awk -F'\t' '$1=="SOME-CACHE-MIB" {print $2}' "$SYNTH_PROBE_MIB_SUPPORT"
+)"
+if [[ "$probe_result" == "indeterminate" ]]; then
+    pass "scripts/port-audit.sh's _pa_probe reports 'indeterminate' for a cache-shaped probe of a genuinely empty table"
+else
+    fail "_pa_probe (cache kind) on an empty table returned '$probe_result', expected 'indeterminate'"
+fi
+
+if python3 - "$PY_AUDIT" "$LAB_HOST" "$LAB_PORT" <<'PYEOF'
+import importlib.util
+import sys
+
+path, host, port = sys.argv[1:]
+spec = importlib.util.spec_from_file_location("port_audit_under_test", path)
+port_audit = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(port_audit)
+
+from lib.snmpaudit.backends.subprocess_backend import SubprocessBackend
+from lib.snmpaudit.credentials import Credentials
+
+creds = Credentials(version="v2c", community="public")
+backend = SubprocessBackend(host, int(port), creds)
+result = port_audit.probe_cache_table(backend, port_audit.DOT1Q_VLAN_STATIC_NAME)
+assert result == port_audit.MibProbeResult.INDETERMINATE, f"expected INDETERMINATE, got {result!r}"
+PYEOF
+then
+    pass "scripts/port-audit.py's probe_cache_table reports INDETERMINATE for a cache-shaped probe of a genuinely empty table"
+else
+    fail "scripts/port-audit.py's probe_cache_table did not report INDETERMINATE for an empty cache-shaped table"
+fi
+
 echo "=== stopping the lab ==="
 if "$LAB_SH" down; then
     lab_is_up=0
