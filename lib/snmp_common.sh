@@ -11,8 +11,8 @@
 #   1. Credentials read from a file, never the command line
 #        snmp_load_credentials FILE   then   snmp_build_args
 #   2. Local client capability detection
-#        snmp_client_auth_protocols / snmp_client_priv_protocols
-#        snmp_require_auth_protocol PROTO / snmp_require_priv_protocol PROTO
+#        _snmp_client_protocols KIND   (KIND is "auth" or "priv")
+#        snmp_require_protocol KIND WANT
 #   3. MIB support probing
 #        snmp_probe_mib AGENT BASE_OID
 #   4. Error translation
@@ -50,30 +50,46 @@ _snmp_last_char() {
 }
 
 _snmp_file_mode_octal() {
-    # The file's permission bits as a 3+ digit octal string, e.g. "600" or
-    # "0644". Tries BSD stat's -f first (macOS), falls back to GNU
-    # coreutils' -c (Linux). Prints nothing, and returns non-zero, if
-    # neither form works.
-    local file="$1"
-    stat -f '%Lp' "$file" 2>/dev/null || stat -c '%a' "$file" 2>/dev/null
+    # The file's permission bits as a validated 3-4 digit octal string,
+    # e.g. "600" or "0644", following a symlink to the file it points at
+    # (a credentials file is often handed around as a symlink, and it's
+    # the target's protection that actually matters). Prints nothing and
+    # returns non-zero if the mode can't be determined AND validated.
+    #
+    # GNU coreutils' `-c` is tried first, BSD/macOS's `-f` second. Order
+    # matters on Linux: GNU `stat -f` does not mean "the file's mode" the
+    # way BSD's does, it means `--file-system`, and prints a block of
+    # filesystem statistics instead, on stdout, with exit status 0. Trying
+    # `-c` first means that block is never reached on a GNU system, and
+    # whatever either form prints is validated against a strict N-digit
+    # octal pattern before being trusted, so a stray multi-line block that
+    # happens to end in a digit is rejected rather than misread as a mode.
+    local file="$1" mode
+    mode="$(stat -L -c '%a' -- "$file" 2>/dev/null)"
+    if [[ -z "$mode" ]]; then
+        mode="$(stat -L -f '%Lp' -- "$file" 2>/dev/null)"
+    fi
+    case "$mode" in
+        [0-7][0-7][0-7] | [0-7][0-7][0-7][0-7])
+            printf '%s' "$mode"
+            return 0
+            ;;
+        *)
+            return 1
+            ;;
+    esac
 }
 
 _snmp_file_is_world_readable() {
     # Status 0: the file's "other" permission bits grant read. Status 1:
-    # they don't. Status 2: the file's mode could not be determined at
-    # all, which the caller treats the same as world-readable, since
-    # refusing to load a credentials file we can't check the permissions
-    # of is the safe failure direction, not the convenient one.
+    # they don't, confirmed. Status 2: the file's mode could not be
+    # determined and validated at all. The caller must treat status 2 the
+    # same as status 0 (refuse): only status 1 is a confirmed-safe
+    # permission read, and "we couldn't check" is not a reason to load a
+    # secret, it's the reason not to.
     local file="$1" mode last other_bit
-    mode="$(_snmp_file_mode_octal "$file")"
-    if [[ -z "$mode" ]]; then
-        return 2
-    fi
+    mode="$(_snmp_file_mode_octal "$file")" || return 2
     last="$(_snmp_last_char "$mode")"
-    case "$last" in
-        [0-7]) ;;
-        *) return 2 ;;
-    esac
     other_bit=$(( last & 4 ))
     if [[ "$other_bit" -ne 0 ]]; then
         return 0
@@ -97,17 +113,155 @@ _snmp_client_version() {
     snmpwalk --version 2>&1 | head -1
 }
 
+_snmp_normalize_version() {
+    # Accepts either spelling this repository's shared credentials format
+    # allows (decision 51): net-snmp's own "-v" vocabulary (2c, 3, 1) and
+    # the "v"-prefixed spelling the Python toolkit uses (v2c, v3, v1).
+    # Canonical, and what every downstream check compares against, is
+    # net-snmp's own: no "v" prefix.
+    local v="$1"
+    case "$v" in
+        v2c) printf '%s' "2c" ;;
+        v3) printf '%s' "3" ;;
+        v1) printf '%s' "1" ;;
+        *) printf '%s' "$v" ;;
+    esac
+}
+
+_snmp_normalize_algo() {
+    # Accepts either spelling of the RFC 7860 SHA-2 / AES-192/256 names:
+    # net-snmp's own hyphenated vocabulary (SHA-256, AES-192, as printed
+    # by snmpwalk --help and taken by -a/-x) and the unhyphenated spelling
+    # the Python toolkit uses (SHA256, AES192). Canonical, and what's
+    # actually handed to net-snmp, is the hyphenated form. MD5, SHA, DES
+    # and AES are already the same in both spellings and pass through
+    # unchanged.
+    local v="$1"
+    case "$v" in
+        SHA224) printf '%s' "SHA-224" ;;
+        SHA256) printf '%s' "SHA-256" ;;
+        SHA384) printf '%s' "SHA-384" ;;
+        SHA512) printf '%s' "SHA-512" ;;
+        AES192) printf '%s' "AES-192" ;;
+        AES256) printf '%s' "AES-256" ;;
+        *) printf '%s' "$v" ;;
+    esac
+}
+
+# ---------------------------------------------------------------------------
+# The credentials directory: where the secrets actually go (decision 57)
+# ---------------------------------------------------------------------------
+#
+# net-snmp's own client tools read defVersion/defCommunity/defSecurityName/
+# defSecurityLevel/defAuthPassphrase/defPrivPassphrase out of a snmp.conf
+# on SNMPCONFPATH before parsing the command line. `snmp_build_args`, below,
+# writes the community string and the two v3 passphrases there instead of
+# building a -c/-A/-X flag, so no secret is ever placed in SNMP_ARGS or on
+# any command line. Everything non-secret (-v, -l, -u, -n, -a, -x) still
+# goes on SNMP_ARGS as before; splitting it this way means only three
+# directives ever go in the file, and a caller inspecting SNMP_ARGS still
+# sees which version, user and algorithms a call is using.
+#
+# The directory is created fresh by each snmp_build_args call (mode 700,
+# containing one snmp.conf at mode 600), and removed on exit, including on
+# interrupt, by a trap this file installs the first time it's needed. That
+# trap is composed with whatever EXIT/INT/TERM trap the caller already had,
+# rather than replacing it, since a caller script is free to have its own.
+
+_SNMP_CONF_DIR=""
+_SNMP_CONF_TRAP_SET=0
+
+_snmp_conf_dir_cleanup() {
+    if [[ -n "$_SNMP_CONF_DIR" && -d "$_SNMP_CONF_DIR" ]]; then
+        rm -rf -- "$_SNMP_CONF_DIR"
+    fi
+    _SNMP_CONF_DIR=""
+}
+
+_snmp_conf_dir_ensure_trap() {
+    if [[ "$_SNMP_CONF_TRAP_SET" -eq 1 ]]; then
+        return 0
+    fi
+    _SNMP_CONF_TRAP_SET=1
+    local existing_exit existing_int existing_term
+    existing_exit="$(trap -p EXIT 2>/dev/null | sed -e "s/^trap -- '//" -e "s/' EXIT\$//")"
+    existing_int="$(trap -p INT 2>/dev/null | sed -e "s/^trap -- '//" -e "s/' INT\$//")"
+    existing_term="$(trap -p TERM 2>/dev/null | sed -e "s/^trap -- '//" -e "s/' TERM\$//")"
+    # SC2064 (expands now, not when signalled) is exactly what's wanted
+    # here: $existing_* is already-captured literal trap text, composed
+    # once at registration time into the new trap string.
+    if [[ -n "$existing_exit" ]]; then
+        # shellcheck disable=SC2064
+        trap "$existing_exit; _snmp_conf_dir_cleanup" EXIT
+    else
+        trap "_snmp_conf_dir_cleanup" EXIT
+    fi
+    if [[ -n "$existing_int" ]]; then
+        # shellcheck disable=SC2064
+        trap "$existing_int; _snmp_conf_dir_cleanup" INT
+    else
+        trap "_snmp_conf_dir_cleanup; trap - INT; kill -INT \$\$" INT
+    fi
+    if [[ -n "$existing_term" ]]; then
+        # shellcheck disable=SC2064
+        trap "$existing_term; _snmp_conf_dir_cleanup" TERM
+    else
+        trap "_snmp_conf_dir_cleanup; trap - TERM; kill -TERM \$\$" TERM
+    fi
+}
+
+_snmp_conf_write() {
+    # Replaces any credentials directory this shell already had (so a
+    # second snmp_build_args call in the same script never leaves a stale
+    # secret behind), writes each "$@" argument as one line of a fresh
+    # snmp.conf, and points SNMPCONFPATH at it.
+    _snmp_conf_dir_cleanup
+    _SNMP_CONF_DIR="$(mktemp -d "${TMPDIR:-/tmp}/snmp_common.XXXXXX" 2>/dev/null)"
+    if [[ -z "$_SNMP_CONF_DIR" || ! -d "$_SNMP_CONF_DIR" ]]; then
+        echo "snmp_build_args: could not create a temporary directory for snmp.conf" >&2
+        return 1
+    fi
+    chmod 700 "$_SNMP_CONF_DIR"
+    if ! install -m 600 /dev/null "$_SNMP_CONF_DIR/snmp.conf" 2>/dev/null; then
+        : > "$_SNMP_CONF_DIR/snmp.conf"
+        chmod 600 "$_SNMP_CONF_DIR/snmp.conf"
+    fi
+    local line
+    for line in "$@"; do
+        printf '%s\n' "$line" >> "$_SNMP_CONF_DIR/snmp.conf"
+    done
+    chmod 600 "$_SNMP_CONF_DIR/snmp.conf"
+    SNMPCONFPATH="$_SNMP_CONF_DIR"
+    export SNMPCONFPATH
+    _snmp_conf_dir_ensure_trap
+}
+
+snmp_cleanup_credentials() {
+    # Callable directly by a script that wants the credentials directory
+    # gone before its own exit trap runs (e.g. between two different
+    # credential files in the same process). Also runs automatically on
+    # exit/interrupt; see above.
+    _snmp_conf_dir_cleanup
+    unset SNMPCONFPATH
+}
+
 # ---------------------------------------------------------------------------
 # 1. Credentials, read from a file, never the command line
 # ---------------------------------------------------------------------------
 #
-# File format: one KEY=VALUE per line. '#' starts a comment, to end of
-# line; blank lines are ignored. Parsed by hand, one line at a time,
-# rather than sourced as shell, so a credentials file can never execute
-# code, only set values.
+# File format: one KEY=VALUE per line, shared with the Python toolkit
+# (decision 51). A line is a comment only when '#' is its first
+# non-whitespace character; '#' appearing inside a value is taken
+# literally and is NOT truncated, because silently cutting a secret short
+# at its first '#' is a worse failure than a value that includes a
+# character a reader didn't expect. Put comments on their own line. Blank
+# lines are ignored. Parsed by hand, one line at a time, rather than
+# sourced as shell, so a credentials file can never execute code, only set
+# values.
 #
-# SNMP_VERSION is required and must be "2c" or "3" (this repository never
-# speaks v1; see the README for why).
+# SNMP_VERSION is required and must be "2c" or "3" (v1/"v1" is refused
+# outright; see the README for why). "v2c"/"v3" are also accepted, as is
+# net-snmp's own "2c"/"3"; net-snmp's own spelling is canonical.
 #
 #   SNMP_VERSION=2c
 #   SNMP_COMMUNITY=...
@@ -120,6 +274,14 @@ _snmp_client_version() {
 #   SNMP_PRIV_PROTOCOL=AES              # DES | AES | AES-192 | AES-256
 #   SNMP_PRIV_PASSPHRASE=...
 #   SNMP_CONTEXT=...                    # optional
+#
+# The SHA-2/AES-192/256 names also accept the unhyphenated spelling
+# (SHA256, AES192, ...) the Python toolkit uses; net-snmp's own hyphenated
+# form is canonical and is what's actually passed to the client.
+#
+# A key set twice in the same file is not an error: the second occurrence
+# silently wins, exactly like a shell variable assigned twice. Keep
+# exactly one version block active in a file to avoid relying on that.
 #
 # lib/snmp_credentials.example ships as the copy-and-fill template; it
 # carries no usable value, only REPLACE-WITH-... placeholders.
@@ -145,34 +307,42 @@ snmp_load_credentials() {
         return 1
     fi
 
-    if _snmp_file_is_world_readable "$file"; then
+    _snmp_file_is_world_readable "$file"
+    local readable_status=$?
+    if [[ "$readable_status" -ne 1 ]]; then
         local mode
         mode="$(_snmp_file_mode_octal "$file")"
-        echo "snmp_load_credentials: refusing to read $file: it is world-readable (mode ${mode:-unknown})." >&2
+        if [[ "$readable_status" -eq 0 ]]; then
+            echo "snmp_load_credentials: refusing to read $file: it is world-readable (mode ${mode:-unknown})." >&2
+        else
+            echo "snmp_load_credentials: refusing to read $file: its permission mode could not be determined, so it cannot be proven safe." >&2
+        fi
         echo "  A community string or passphrase in this file is a secret; anyone else on" >&2
         echo "  this machine can read it. Fix it with: chmod o-r $file" >&2
         return 1
     fi
 
-    local line key value
+    local line trimmed key value
     while IFS= read -r line || [[ -n "$line" ]]; do
-        line="${line%%#*}"
-        line="$(_snmp_trim "$line")"
-        [[ -z "$line" ]] && continue
-        case "$line" in
+        trimmed="$(_snmp_trim "$line")"
+        [[ -z "$trimmed" ]] && continue
+        case "$trimmed" in
+            '#'*) continue ;;
+        esac
+        case "$trimmed" in
             *=*) ;;
             *) continue ;;
         esac
-        key="$(_snmp_trim "${line%%=*}")"
-        value="$(_snmp_trim "${line#*=}")"
+        key="$(_snmp_trim "${trimmed%%=*}")"
+        value="$(_snmp_trim "${trimmed#*=}")"
         case "$key" in
-            SNMP_VERSION) SNMP_CRED_VERSION="$value" ;;
+            SNMP_VERSION) SNMP_CRED_VERSION="$(_snmp_normalize_version "$value")" ;;
             SNMP_COMMUNITY) SNMP_CRED_COMMUNITY="$value" ;;
             SNMP_SECURITY_LEVEL) SNMP_CRED_SECURITY_LEVEL="$value" ;;
             SNMP_USER) SNMP_CRED_USER="$value" ;;
-            SNMP_AUTH_PROTOCOL) SNMP_CRED_AUTH_PROTOCOL="$value" ;;
+            SNMP_AUTH_PROTOCOL) SNMP_CRED_AUTH_PROTOCOL="$(_snmp_normalize_algo "$value")" ;;
             SNMP_AUTH_PASSPHRASE) SNMP_CRED_AUTH_PASSPHRASE="$value" ;;
-            SNMP_PRIV_PROTOCOL) SNMP_CRED_PRIV_PROTOCOL="$value" ;;
+            SNMP_PRIV_PROTOCOL) SNMP_CRED_PRIV_PROTOCOL="$(_snmp_normalize_algo "$value")" ;;
             SNMP_PRIV_PASSPHRASE) SNMP_CRED_PRIV_PASSPHRASE="$value" ;;
             SNMP_CONTEXT) SNMP_CRED_CONTEXT="$value" ;;
             *) ;; # unknown keys are ignored, forward compatible
@@ -190,15 +360,21 @@ snmp_load_credentials() {
 snmp_build_args() {
     # Turns the SNMP_CRED_* values snmp_load_credentials populated into
     # SNMP_ARGS, an array ready to splice into snmpget/snmpwalk/
-    # snmpbulkwalk: snmpbulkwalk "${SNMP_ARGS[@]}" "$AGENT" "$OID".
+    # snmpbulkwalk: snmpbulkwalk "${SNMP_ARGS[@]}" "$AGENT" "$OID". The
+    # community string and both v3 passphrases are never placed in
+    # SNMP_ARGS: they're written to a freshly created, permission-locked
+    # snmp.conf and reached via SNMPCONFPATH instead (decision 57; see the
+    # block above). Non-secret values (-v, -l, -u, -n, -a, -x) stay on
+    # SNMP_ARGS as before.
     #
     # Return status distinguishes two different failure shapes:
     #   0  built successfully
     #   1  a credentials/configuration problem (nothing was loaded, a
-    #      required field is missing, or SNMP_VERSION is not 2c or 3)
+    #      required field is missing, SNMP_VERSION is not 2c or 3, or the
+    #      credentials directory could not be created)
     #   2  the local client cannot do what the credentials ask (an
     #      unsupported v3 auth/priv algorithm; see part 2 below). The
-    #      refusal message was already printed by snmp_require_*.
+    #      refusal message was already printed by snmp_require_protocol.
     SNMP_ARGS=()
 
     case "$SNMP_CRED_VERSION" in
@@ -207,7 +383,8 @@ snmp_build_args() {
                 echo "snmp_build_args: SNMP_VERSION=2c but SNMP_COMMUNITY is not set" >&2
                 return 1
             fi
-            SNMP_ARGS=(-v2c -c "$SNMP_CRED_COMMUNITY")
+            _snmp_conf_write "defCommunity $SNMP_CRED_COMMUNITY" || return 1
+            SNMP_ARGS=(-v2c)
             return 0
             ;;
         3)
@@ -227,23 +404,35 @@ snmp_build_args() {
             if [[ -n "$SNMP_CRED_CONTEXT" ]]; then
                 SNMP_ARGS+=(-n "$SNMP_CRED_CONTEXT")
             fi
+            local conf_lines=()
             if [[ "$level" == "authNoPriv" || "$level" == "authPriv" ]]; then
                 if [[ -z "$SNMP_CRED_AUTH_PROTOCOL" || -z "$SNMP_CRED_AUTH_PASSPHRASE" ]]; then
                     echo "snmp_build_args: security level $level needs SNMP_AUTH_PROTOCOL and SNMP_AUTH_PASSPHRASE" >&2
                     return 1
                 fi
-                snmp_require_auth_protocol "$SNMP_CRED_AUTH_PROTOCOL" || return 2
-                SNMP_ARGS+=(-a "$SNMP_CRED_AUTH_PROTOCOL" -A "$SNMP_CRED_AUTH_PASSPHRASE")
+                snmp_require_protocol auth "$SNMP_CRED_AUTH_PROTOCOL" || return 2
+                SNMP_ARGS+=(-a "$SNMP_CRED_AUTH_PROTOCOL")
+                conf_lines+=("defAuthPassphrase $SNMP_CRED_AUTH_PASSPHRASE")
             fi
             if [[ "$level" == "authPriv" ]]; then
                 if [[ -z "$SNMP_CRED_PRIV_PROTOCOL" || -z "$SNMP_CRED_PRIV_PASSPHRASE" ]]; then
                     echo "snmp_build_args: security level authPriv needs SNMP_PRIV_PROTOCOL and SNMP_PRIV_PASSPHRASE" >&2
                     return 1
                 fi
-                snmp_require_priv_protocol "$SNMP_CRED_PRIV_PROTOCOL" || return 2
-                SNMP_ARGS+=(-x "$SNMP_CRED_PRIV_PROTOCOL" -X "$SNMP_CRED_PRIV_PASSPHRASE")
+                snmp_require_protocol priv "$SNMP_CRED_PRIV_PROTOCOL" || return 2
+                SNMP_ARGS+=(-x "$SNMP_CRED_PRIV_PROTOCOL")
+                conf_lines+=("defPrivPassphrase $SNMP_CRED_PRIV_PASSPHRASE")
+            fi
+            if [[ "${#conf_lines[@]}" -gt 0 ]]; then
+                _snmp_conf_write "${conf_lines[@]}" || return 1
+            else
+                snmp_cleanup_credentials
             fi
             return 0
+            ;;
+        1)
+            echo "snmp_build_args: SNMP_VERSION=1 (SNMPv1) is out of scope for this repository: GetBulkRequest doesn't exist in RFC 1157, and every script here targets v2c or v3." >&2
+            return 1
             ;;
         "")
             echo "snmp_build_args: no credentials loaded; call snmp_load_credentials first" >&2
@@ -270,64 +459,48 @@ snmp_build_args() {
 # what the client actually claims to support, from its own --help text,
 # and let a caller refuse before ever sending a request.
 
-snmp_client_auth_protocols() {
-    # Space-separated list of authentication protocol names this client's
-    # -a flag accepts, parsed from "-a PROTOCOL ... (MD5|SHA|...)" in
+_snmp_client_protocols() {
+    # $1: "auth" or "priv". Space-separated list of protocol names this
+    # client's corresponding flag (-a or -x) accepts, parsed from
+    # "-a PROTOCOL ... (MD5|SHA|...)" / "-x PROTOCOL ... (DES|AES|...)" in
     # snmpwalk --help.
-    _snmp_help_text | sed -n 's/.*authentication protocol (\([^)]*\)).*/\1/p' | tr '|' ' '
+    local kind="$1" pattern
+    case "$kind" in
+        auth) pattern="authentication protocol" ;;
+        priv) pattern="privacy protocol" ;;
+        *)
+            echo "_snmp_client_protocols: kind must be 'auth' or 'priv', got '$kind'" >&2
+            return 1
+            ;;
+    esac
+    _snmp_help_text | sed -n "s/.*${pattern} (\\([^)]*\\)).*/\\1/p" | tr '|' ' '
 }
 
-snmp_client_priv_protocols() {
-    # Same, for -x / privacy.
-    _snmp_help_text | sed -n 's/.*privacy protocol (\([^)]*\)).*/\1/p' | tr '|' ' '
-}
-
-snmp_client_supports_auth_protocol() {
-    local want="$1" proto
-    for proto in $(snmp_client_auth_protocols); do
-        [[ "$proto" == "$want" ]] && return 0
+snmp_require_protocol() {
+    # $1: "auth" or "priv". $2: the protocol name wanted. Status 0 if the
+    # local client's corresponding flag accepts it. Otherwise prints a
+    # plain-English refusal to stderr, naming this as a client limitation
+    # rather than a rejected credential, and returns 1. No request is
+    # ever sent by this check; it reads only local --help text.
+    local kind="$1" want="$2" proto found=1 available version label
+    for proto in $(_snmp_client_protocols "$kind"); do
+        if [[ "$proto" == "$want" ]]; then
+            found=0
+            break
+        fi
     done
-    return 1
-}
-
-snmp_client_supports_priv_protocol() {
-    local want="$1" proto
-    for proto in $(snmp_client_priv_protocols); do
-        [[ "$proto" == "$want" ]] && return 0
-    done
-    return 1
-}
-
-snmp_require_auth_protocol() {
-    # Status 0 if the local client's -a flag accepts $1. Otherwise prints
-    # a plain-English refusal to stderr, naming this as a client
-    # limitation rather than a rejected credential, and returns 1. No
-    # request is ever sent by this check; it reads only local --help text.
-    local want="$1" available version
-    if snmp_client_supports_auth_protocol "$want"; then
+    if [[ "$found" -eq 0 ]]; then
         return 0
     fi
-    available="$(snmp_client_auth_protocols)"
+    available="$(_snmp_client_protocols "$kind")"
     version="$(_snmp_client_version)"
+    case "$kind" in
+        auth) label="authentication" ;;
+        priv) label="privacy" ;;
+        *) label="$kind" ;;
+    esac
     {
-        echo "snmp_require_auth_protocol: this machine's SNMP client ($version) does not support authentication protocol '$want'."
-        echo "  It offers: ${available:-(none detected)}."
-        echo "  This is a limitation of the client on THIS machine, not a rejected credential:"
-        echo "  no request was sent. Pick one of the algorithms above, or run this against a"
-        echo "  newer net-snmp build."
-    } >&2
-    return 1
-}
-
-snmp_require_priv_protocol() {
-    local want="$1" available version
-    if snmp_client_supports_priv_protocol "$want"; then
-        return 0
-    fi
-    available="$(snmp_client_priv_protocols)"
-    version="$(_snmp_client_version)"
-    {
-        echo "snmp_require_priv_protocol: this machine's SNMP client ($version) does not support privacy protocol '$want'."
+        echo "snmp_require_protocol: this machine's SNMP client ($version) does not support $label protocol '$want'."
         echo "  It offers: ${available:-(none detected)}."
         echo "  This is a limitation of the client on THIS machine, not a rejected credential:"
         echo "  no request was sent. Pick one of the algorithms above, or run this against a"
@@ -344,36 +517,66 @@ snmp_require_priv_protocol() {
 # actually answers (reference/mib-support-notes.md is the evidence for
 # that, and it is evidence about this exact platform). The only honest
 # answer comes from asking the agent. snmp_probe_mib does a small, bounded
-# GETBULK walk of a MIB's base OID and reports one of three outcomes,
+# GETBULK walk of a MIB's base OID and reports one of four outcomes,
 # rather than ever printing a silently empty table:
 #
 #   supported    (exit 0)  the agent returned real data under this subtree
 #   unsupported  (exit 1)  the agent answered, but nothing exists here
 #   unreachable  (exit 2)  no answer came back at all; this says nothing
 #                          about whether the MIB is supported
+#   denied       (exit 3)  the agent answered, but declined to authorize
+#                          this request (a VACM view or ACL rejection);
+#                          this says nothing about whether the MIB is
+#                          supported either, and is distinct from
+#                          "unreachable" because the agent did respond
 #
 # Uses SNMP_ARGS (built by snmp_build_args) for credentials, so call that
-# first.
+# first. stdout and stderr from the underlying snmpbulkwalk are captured
+# separately, and the supported/unsupported judgment is made on stdout
+# alone: net-snmp writes MIB-loading complaints (an unresolvable module
+# named in $MIBS, for instance) to stderr, and folding stderr into that
+# judgment reports "supported" for those complaints rather than for
+# anything the agent actually returned.
 
 snmp_probe_mib() {
-    local agent="$1" base_oid="$2" output status first_line first_oid
+    local agent="$1" base_oid="$2" status first_line first_oid
+    local stdout_out stderr_out tmp_err
     shift 2
-    output="$(snmpbulkwalk "${SNMP_ARGS[@]}" \
-        -t "${SNMP_PROBE_TIMEOUT:-2}" -r "${SNMP_PROBE_RETRIES:-1}" \
-        -Onq "$@" "$agent" "$base_oid" 2>&1)"
-    status=$?
 
-    if [[ "$status" -ne 0 ]] || [[ "$output" == *"Timeout: No Response"* ]]; then
+    tmp_err="$(mktemp "${TMPDIR:-/tmp}/snmp_probe_mib.XXXXXX" 2>/dev/null)"
+    if [[ -z "$tmp_err" ]]; then
+        echo "snmp_probe_mib: could not create a temporary file for stderr capture" >&2
+        echo "unreachable"
+        return 2
+    fi
+    stdout_out="$(snmpbulkwalk "${SNMP_ARGS[@]}" \
+        -t "${SNMP_PROBE_TIMEOUT:-2}" -r "${SNMP_PROBE_RETRIES:-1}" \
+        -Onq "$@" "$agent" "$base_oid" 2>"$tmp_err")"
+    status=$?
+    stderr_out="$(cat "$tmp_err" 2>/dev/null)"
+    rm -f "$tmp_err"
+
+    if [[ "$stdout_out" == *"authorizationError"* ]] || [[ "$stderr_out" == *"authorizationError"* ]]; then
+        echo "denied"
+        return 3
+    fi
+
+    if [[ "$stderr_out" == *"Timeout: No Response"* ]]; then
         echo "unreachable"
         return 2
     fi
 
-    if [[ -z "$output" ]]; then
+    if [[ "$status" -ne 0 ]] && [[ -z "$stdout_out" ]]; then
+        echo "unreachable"
+        return 2
+    fi
+
+    if [[ -z "$stdout_out" ]]; then
         echo "unsupported"
         return 1
     fi
 
-    first_line="$(printf '%s\n' "$output" | head -1)"
+    first_line="$(printf '%s\n' "$stdout_out" | head -1)"
     first_oid="${first_line%% *}"
     first_oid="${first_oid#.}"
     if [[ "$first_oid" == "$base_oid" ]] \

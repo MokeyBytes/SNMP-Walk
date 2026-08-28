@@ -212,17 +212,13 @@ It gives four things, all demonstrated below against the lab.
 
 ### 1. Credentials read from a file, never the command line
 
-A community string or a v3 passphrase on a command line lands in shell history and in
-every other local user's `ps` output for as long as the process runs. `snmp_load_credentials`
-reads them from a file instead, in a small `KEY=VALUE` format parsed by hand rather than
-sourced as shell, so a credentials file can set values but never run code:
-
-```
-SNMP_VERSION=2c
-SNMP_COMMUNITY=public
-```
-
-or, for the SNMPv3 `authPriv` this repository documents as the default (see `docs/04`):
+A community string or a v3 passphrase on a command line lands in shell history for as long
+as that history file exists. `snmp_load_credentials` reads them from a file instead, in a
+small `KEY=VALUE` format shared with the Python toolkit (decision 51), parsed by hand rather
+than sourced as shell, so a credentials file can set values but never run code. A line is a
+comment only when `#` is its first non-blank character; `#` inside a value is kept literally,
+so a secret that happens to contain one is never silently truncated. A key set twice just
+takes the second value, the same as a shell variable assigned twice.
 
 ```
 SNMP_VERSION=3
@@ -235,10 +231,20 @@ SNMP_PRIV_PASSPHRASE=...
 SNMP_CONTEXT=
 ```
 
-`lib/snmp_credentials.example` ships as the copy-and-fill template; every value in it is an
-unusable `REPLACE-WITH-...` placeholder, not a working credential. `snmp_load_credentials`
-also refuses to read a world-readable file, because a secret only one user should see is not
-protected by being in a file instead of a command line if that file is `chmod 644`:
+the SNMPv3 `authPriv` this repository documents as the default (see `docs/04`), or:
+
+```
+SNMP_VERSION=2c
+SNMP_COMMUNITY=public
+```
+
+`SNMP_VERSION` also accepts `v2c`/`v3` (net-snmp's own `2c`/`3` is canonical), and the SHA-2
+and AES-192/256 names also accept the unhyphenated spelling `SHA256`/`AES192` (net-snmp's own
+hyphenated `SHA-256`/`AES-192` is canonical). `lib/snmp_credentials.example` ships as the
+copy-and-fill template; every value in it is an unusable `REPLACE-WITH-...` placeholder, not a
+working credential. `snmp_load_credentials` also refuses to read a file it cannot prove is
+protected: a world-readable file outright, and a file whose permission mode it couldn't even
+determine (decision 60: undetermined is refused, not waved through):
 
 ```
 $ chmod 644 creds/audit.env
@@ -248,8 +254,13 @@ snmp_load_credentials: refusing to read creds/audit.env: it is world-readable (m
   this machine can read it. Fix it with: chmod o-r creds/audit.env
 ```
 
-`snmp_build_args` turns whatever was loaded into `SNMP_ARGS`, an array ready to splice into
-any net-snmp command:
+**Where the secret actually goes.** `snmp_build_args` turns whatever was loaded into
+`SNMP_ARGS`, an array ready to splice into any net-snmp command. The community string
+and both v3 passphrases are never placed in it, and never appear on any command line at all
+(decision 57). Instead, `snmp_build_args` writes them into a freshly created `snmp.conf`
+(directory mode 700, file mode 600, removed on exit or interrupt) and points `SNMPCONFPATH`
+at it, exactly the mechanism net-snmp's own `snmp.conf(5)` documents for `defCommunity`,
+`defAuthPassphrase` and `defPrivPassphrase`:
 
 ```bash
 snmp_load_credentials creds/audit.env
@@ -265,6 +276,18 @@ $ snmpget "${SNMP_ARGS[@]}" -Oqv 127.0.0.1:11161 1.3.6.1.2.1.1.1.0
 Cisco IOS-XE Software, Catalyst 9300 Stack (2 members), ... [SIMULATED]
 ```
 
+**Why a config file instead of just avoiding `-c`/`-A`/`-X`.** The exposure this closes is
+narrower than "anyone can see it," and it's worth being precise about what each route actually
+leaks: a live `ps -ww -o command=` against a running net-snmp client shows a secret passed as
+`-c`/`-A`/`-X` as **blanked**, because net-snmp overwrites its own `argv` while parsing options,
+so the process-listing exposure most people picture doesn't actually happen here. What's
+real: the secret **is** captured at `execve`, before that scrub runs, which is exactly what
+execution auditing (RHEL's `auditd`, for instance) records; and the secret **is** printed by
+`set -x`, in any script that enables it, whether or not that script meant to trace credentials.
+Neither of those is stopped by "don't put it in a variable named `-c`": they're stopped by
+the secret never being an argument at all. That's what the config-file route buys: nothing to
+capture at `execve`, nothing for `set -x` to print, because there's no argument there.
+
 ### 2. Local client capability detection
 
 The SNMP client on the machine running a script can be much older than the one on the
@@ -273,13 +296,13 @@ bundled build), which offers only `MD5`/`SHA` for authentication and `DES`/`AES`
 privacy; the RHEL 8.10 image checked directly for this effort has 5.8, which adds the full
 RFC 7860 `SHA-224` through `SHA-512` family and `AES-192`/`AES-256` (decision 20). A script
 that hands an unsupported algorithm straight to `snmpwalk` gets that tool's own flag error,
-which reads exactly like a rejected credential. `snmp_require_auth_protocol` and
-`snmp_require_priv_protocol` check first, against the client's own `--help` text, so nothing
-is ever sent:
+which reads exactly like a rejected credential. `snmp_require_protocol KIND WANT` (`KIND` is
+`auth` or `priv`) checks first, against the client's own `--help` text, so nothing is ever
+sent:
 
 ```
-$ snmp_require_auth_protocol SHA-256
-snmp_require_auth_protocol: this machine's SNMP client (NET-SNMP version: 5.6.2.1) does not
+$ snmp_require_protocol auth SHA-256
+snmp_require_protocol: this machine's SNMP client (NET-SNMP version: 5.6.2.1) does not
 support authentication protocol 'SHA-256'.
   It offers: MD5 SHA.
   This is a limitation of the client on THIS machine, not a rejected credential:
@@ -287,39 +310,47 @@ support authentication protocol 'SHA-256'.
   newer net-snmp build.
 ```
 
-`snmp_build_args` calls both automatically whenever the loaded credentials need `authNoPriv`
-or `authPriv`, and returns a distinct status, `2`, specifically for this case, so a caller
-can tell "the client can't do this" apart from "the credentials file is missing a field."
+`snmp_build_args` calls this automatically, for both `auth` and `priv`, whenever the loaded
+credentials need `authNoPriv` or `authPriv`, and returns a distinct status, `2`, specifically
+for this case, so a caller can tell "the client can't do this" apart from "the credentials
+file is missing a field."
 
 ### 3. MIB support probing (decision 16)
 
 `reference/mib-support-notes.md` is the evidence for the principle this function
 implements: no published support list, Cisco's included, is authoritative for what a given
 agent actually answers. `snmp_probe_mib AGENT BASE_OID` runs a small, bounded
-`snmpbulkwalk -Onq` of a MIB's base OID and reports one of three outcomes, never a silent
+`snmpbulkwalk -Onq` of a MIB's base OID and reports one of four outcomes, never a silent
 empty table:
 
 ```
-$ snmp_probe_mib 127.0.0.1:11161 1.3.6.1.2.1.2.2.1.2   # ifDescr: implemented
+$ snmp_probe_mib 127.0.0.1:11161 1.3.6.1.2.1.2.2.1.2         # ifDescr: implemented
 supported
 
-$ snmp_probe_mib 127.0.0.1:11161 1.3.6.1.2.1.17.7.1.4.3.1.1   # dot1qVlanStaticName: cited,
-unsupported                                                    # not populated in this lab
+$ snmp_probe_mib 127.0.0.1:11161 1.3.6.1.2.1.17.7.1.4.3.1.1  # dot1qVlanStaticName: cited, not populated here
+unsupported
 
-$ snmp_probe_mib 127.0.0.1:19999 1.3.6.1.2.1.2.2.1.2   # nothing listening on this port
+$ snmp_probe_mib 127.0.0.1:19999 1.3.6.1.2.1.2.2.1.2         # nothing listening on this port
 unreachable
 ```
 
 `unsupported` and `unreachable` are deliberately different outcomes with different exit
 statuses (1 and 2). An agent that isn't there at all and a MIB the agent genuinely doesn't
 implement produce different symptoms and call for different next steps; collapsing them
-into one "no data" result would erase that distinction right when a script most needs it.
-One honest limitation worth knowing: from a poller's perspective, "this MIB is not
-implemented" and "this table is implemented but happens to have zero rows right now" (an
-access port with no CDP or LLDP neighbour heard, say) look identical, because both return
-nothing under the subtree. SNMP itself doesn't expose a way to ask "would this ever answer"
-separately from "does it answer right now," so `snmp_probe_mib` reports both the same way,
-honestly, rather than guessing which one is true.
+into one "no data" result would erase that distinction right when a script most needs it. A
+fourth outcome, `denied` (exit 3), covers an agent that answered but declined to authorize
+the request (a VACM view or ACL rejection): that isn't "no answer at all" either, so folding
+it into `unreachable` would erase the same distinction from the other side. The judgment is
+made on the underlying `snmpbulkwalk`'s stdout alone; its stderr is inspected separately, so a
+MIB-loading complaint written there (an unresolvable module named in `$MIBS`, say) can't be
+mistaken for a real answer. One honest limitation worth knowing: from a poller's perspective,
+"this MIB is not implemented" and "this table is implemented but happens to have zero rows
+right now" (an access port with no CDP or LLDP neighbour heard, say) look identical, because
+both return nothing under the subtree. RFC 3418 §4.1's `sysORTable` does let an agent
+advertise which MIB modules it has compiled in, but that's a statement about the agent's
+software, not about what a given subtree currently holds, and populating it accurately is up
+to the agent's own implementation; it doesn't resolve this specific ambiguity, so
+`snmp_probe_mib` reports both the same way, honestly, rather than guessing which one is true.
 
 ### 4. Error translation
 
@@ -331,8 +362,9 @@ the seven are the pair readers most often confuse:
   all: the wrong MIB, the wrong branch, or a typo. Reproducing this live against this
   repository's own lab turns out to be impossible: the simulator answers every absent OID
   with `No Such Instance`, never `No Such Object`, on a plain `GET`. The text below is
-  net-snmp's own documented message, cross-checked against its source by this effort's own
-  research (`.capstan/effort/scout/net-snmp-tooling.md` §7), not a live capture.
+  net-snmp's documented message text; unlike `oid_not_increasing` below, it has not been
+  independently re-verified against net-snmp's own C source or binary in this round, so treat
+  it as documented rather than confirmed.
 - **`No Such Instance`** means the object is real, but this particular instance of it
   isn't: most often a `GET` on a scalar missing its trailing `.0`, or a table index that was
   never assigned. Captured live, against the lab:
@@ -355,7 +387,7 @@ The other five, and where each came from:
 | `Reason: authorizationError (access denied to that object)` | `authorization_error` | Documented; this lab's simulator has no VACM/ACL enforcement to reproduce it against. |
 | `Unknown user name` | `unknown_user_name` | Captured live: a v3 `snmpget` against the lab, which ships with no SNMPv3 USM user configured at all. |
 | `Authentication failure (incorrect password, community or key)` | `authentication_failure` | Documented; needs a configured v3 user to get wrong, which this lab doesn't have (see above). |
-| `snmpbulkwalk: OID not increasing: ...` | `oid_not_increasing` | Documented; this lab's fixture answers in order, so the check this message reports never trips against it. |
+| `Error: OID not increasing: ... >= ...` | `oid_not_increasing` | Confirmed directly against this machine's own `snmpbulkwalk` binary via `strings` (decision 42): the prefix is `Error:`, not `snmpbulkwalk:`, and the relation is `>=`, not `<=`. This lab's fixture answers in order, so the check itself never trips live against it. |
 
 ```
 $ snmp_translate_error "IF-MIB::ifDescr = No Such Instance currently exists at this OID"
@@ -374,7 +406,8 @@ lab/lab.sh up
 snmpwalk -v2c -c public 127.0.0.1:11161 1.3.6.1.2.1.2.2.1.2
 . lib/snmp_common.sh
 cp lib/snmp_credentials.example /tmp/creds.env && chmod 600 /tmp/creds.env
-# edit SNMP_COMMUNITY to "public" in /tmp/creds.env, then:
+# the lab ships no SNMPv3 user, so comment out the example's active v3 block
+# and uncomment its v2c block instead, setting SNMP_COMMUNITY=public, then:
 snmp_load_credentials /tmp/creds.env && snmp_build_args
 snmpget "${SNMP_ARGS[@]}" -Oqv 127.0.0.1:11161 1.3.6.1.2.1.1.1.0
 lab/lab.sh down
