@@ -105,7 +105,7 @@ BINARY_SNIFF_BYTES = 8192
 # digits of a fabricated OID splits the regex match short, at a shorter
 # and possibly cited ancestor, which is the same silent-pass failure as a
 # truncated line.
-INVISIBLE_CHARS = "​‌‍⁠﻿­"
+INVISIBLE_CHARS = "\u200b\u200c\u200d\u2060\ufeff\xad"
 _INVISIBLE_TRANSLATION = str.maketrans("", "", INVISIBLE_CHARS)
 
 
@@ -287,6 +287,7 @@ def _git_scoped_files(root: Path) -> list[Path] | None:
             ["git", "-C", str(root), "rev-parse", "--is-inside-work-tree"],
             capture_output=True,
             text=True,
+            check=False,
         )
     except OSError:
         return None
@@ -306,6 +307,7 @@ def _git_scoped_files(root: Path) -> list[Path] | None:
                 "-z",
             ],
             capture_output=True,
+            check=False,
         )
     except OSError:
         return None

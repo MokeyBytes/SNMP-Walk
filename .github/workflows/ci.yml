@@ -1,0 +1,32 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  rhel:
+    name: ${{ matrix.image }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image:
+          - registry.access.redhat.com/ubi9/ubi:latest
+          - registry.access.redhat.com/ubi10/ubi:latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Everything this workflow needs happens inside the RHEL/UBI image
+      # itself, not on the ubuntu-latest runner underneath it: net-snmp,
+      # Python, shellcheck, ruff, the OID and link checkers, and every
+      # test suite, all installed and run against the image this job is
+      # named for. ci-entrypoint.sh is the entire job; reproduce a
+      # failure locally by running the same script the same way, per its
+      # own header comment.
+      - name: make check, inside ${{ matrix.image }}
+        run: |
+          docker run --rm \
+            -v "${{ github.workspace }}:/repo" \
+            "${{ matrix.image }}" \
+            bash /repo/.github/workflows/ci-entrypoint.sh

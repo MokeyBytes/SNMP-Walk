@@ -73,6 +73,7 @@ def _run_checker(tmp_path: Path):
         capture_output=True,
         text=True,
         timeout=30,
+        check=False,
     )
 
 
@@ -94,6 +95,7 @@ def _run_git(args, cwd: Path, env: dict) -> subprocess.CompletedProcess:
         capture_output=True,
         text=True,
         timeout=30,
+        check=False,
     )
     assert result.returncode == 0, (
         f"git {' '.join(args)} failed in {cwd}: {result.stdout}{result.stderr}"

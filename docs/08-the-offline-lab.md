@@ -111,9 +111,8 @@ dependencies from `lab/requirements.txt`. Every `up` after that reuses it. Both 
 are safe to run more than once: `up` against an already-running lab does nothing and
 succeeds, and `down` against a stopped one does the same.
 
-> A top-level `make lab-up` / `make lab-down` will call this script once the repository's
-> Makefile lands (a later slice owns it). Until then, `lab/lab.sh up` and
-> `lab/lab.sh down` are the commands to run.
+> `make lab-up` / `make lab-down` call this script the same way, if you'd rather not
+> type the path.
 
 Once it's up, walk it with a real SNMP client:
 
