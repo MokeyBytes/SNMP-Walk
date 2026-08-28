@@ -436,7 +436,7 @@ echo "=== docs/07 claim: RHEL's net-snmp-libs ships the number of MIB files the 
 # single-line grep unmatchable, and it survived because non-RHEL hosts
 # never reached the check that would have caught it (see the guard
 # order below).
-DOC_MIB_COUNT="$(tr '\n' ' ' < "$DOC" 2>/dev/null | grep -oE 'installs[[:space:]]+[0-9]+[[:space:]]+MIB files' | grep -oE '[0-9]+' | head -1)"
+DOC_MIB_COUNT="$(tr '\n' ' ' < "$DOC" 2>/dev/null | grep -oE 'installs[[:space:]]+[0-9]+[[:space:]]+MIB[[:space:]]+files' | grep -oE '[0-9]+' | head -1)"
 # The empty-extraction guard runs before the RHEL guard, on purpose: a
 # broken match is a defect in this test, independent of platform, and
 # must fail loudly everywhere it runs rather than hiding behind "not
