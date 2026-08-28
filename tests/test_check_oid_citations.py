@@ -19,6 +19,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from tests._scan_scope import GIT_MODE_DESCRIPTION, WALK_MODE_DESCRIPTION
+
 CHECKER = Path(__file__).resolve().parent / "check_oid_citations.py"
 REPO_ROOT = CHECKER.resolve().parent.parent
 
@@ -156,8 +160,15 @@ FLASH_DEVICE_TABLE_ROOT_ROW = (
     "CISCO-FLASH-MIB,ciscoFlashDeviceTable,1.3.6.1.4.1.9.9.10.1.1.2,"
     "SEQUENCE OF CiscoFlashDeviceEntry,ciscoFlashDeviceIndex,"
     "table root,high,"
-    "https://raw.githubusercontent.com/cisco/cisco-mibs/main/v2/"
-    "CISCO-FLASH-MIB.my,yes\n"
+    # Kept whole on one physical line rather than split at the '/' before
+    # the filename: a checker that scans per line (this file's own
+    # subject, and tests/check_external_urls.py besides) sees a split
+    # here as a real, truncated citation URL rather than test fixture
+    # text, which is exactly the false positive tests/check_external_urls.py
+    # produced against this file before that checker excluded its own
+    # test fixtures from the real URLs it reports.
+    "https://raw.githubusercontent.com/cisco/cisco-mibs/main/v2/CISCO-FLASH-MIB.my"
+    ",yes\n"
 )
 
 
@@ -518,8 +529,10 @@ class AncestorMatchingTests(unittest.TestCase):
         cdp_row = (
             "CISCO-CDP-MIB,cdpCacheIfIndex,1.3.6.1.4.1.9.9.23.1.2.1.1.1,"
             "InterfaceIndex,cdpCacheIfIndex,local port,high,"
-            "https://raw.githubusercontent.com/cisco/cisco-mibs/main/v2/"
-            "CISCO-CDP-MIB.my,no\n"
+            # Kept whole on one line: split at the '/' before the
+            # filename, this reads as a real, truncated citation URL to
+            # a checker that scans per line (tests/check_external_urls.py).
+            "https://raw.githubusercontent.com/cisco/cisco-mibs/main/v2/CISCO-CDP-MIB.my,no\n"
         )
         _make_repo(
             self.tmp_path,
@@ -535,8 +548,8 @@ class AncestorMatchingTests(unittest.TestCase):
         lldp_row = (
             "LLDP-MIB,lldpLocPortNum,1.0.8802.1.1.2.1.3.7.1.1,LldpPortNumber,"
             "lldpLocPortNum,local port,high,"
-            "https://raw.githubusercontent.com/cisco/cisco-mibs/main/v2/"
-            "LLDP-MIB.my,no\n"
+            # Kept whole on one line; see the CDP row above for why.
+            "https://raw.githubusercontent.com/cisco/cisco-mibs/main/v2/LLDP-MIB.my,no\n"
         )
         _make_repo(
             self.tmp_path,
@@ -831,7 +844,10 @@ class BaselineBehaviourTests(unittest.TestCase):
         result = _run_checker(self.tmp_path)
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("1", result.stdout)  # one OID, one file
+        # "1 OID(s) checked", not a bare "1": "across 1 file(s)" also
+        # contributes a lone "1" to this line, so a bare-digit assertion
+        # here would still pass even if the OID count itself were wrong.
+        self.assertIn("1 OID(s) checked", result.stdout)
 
     def test_ignores_the_oids_csv_and_exceptions_file_themselves(self):
         fabricated = _oid(1, 3, 6, 1, 9, 9, 9, 9, 9)
@@ -1059,7 +1075,12 @@ class GitScopedScanningTests(unittest.TestCase):
 
         git_result = _run_checker(self.tmp_path)
         self.assertEqual(git_result.returncode, 0, git_result.stdout + git_result.stderr)
-        self.assertIn("git", git_result.stdout.lower())
+        # Pinned to the exact wording tests/_scan_scope.py owns, not a
+        # bare "git" substring: WALK_MODE_DESCRIPTION also contains the
+        # word "git" ("not a git work tree"), so a mutation that deleted
+        # git mode outright and always fell back to the walk would still
+        # satisfy a substring check here.
+        self.assertIn(GIT_MODE_DESCRIPTION, git_result.stdout)
 
         with tempfile.TemporaryDirectory() as other:
             other_path = Path(other)
@@ -1068,7 +1089,7 @@ class GitScopedScanningTests(unittest.TestCase):
             self.assertEqual(
                 walk_result.returncode, 0, walk_result.stdout + walk_result.stderr
             )
-            self.assertIn("walk", walk_result.stdout.lower())
+            self.assertIn(WALK_MODE_DESCRIPTION, walk_result.stdout)
 
 
 if __name__ == "__main__":

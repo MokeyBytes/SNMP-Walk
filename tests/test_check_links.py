@@ -133,6 +133,31 @@ class FragmentSuffixTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
 
 
+class CaseSensitivityTests(unittest.TestCase):
+    """Path.exists() is case-insensitive on a case-insensitive filesystem
+    (macOS's default, notably), so a case-mismatched link would pass a
+    contributor's local `make check` there and then fail on the Linux CI
+    runner and in GitHub's own case-sensitive renderer. The check must be
+    case-sensitive on every platform, regardless of which one it runs on."""
+
+    def test_a_link_whose_case_does_not_match_the_real_filename_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write(root / "docs" / "Intro.md", "# Intro\n")
+            _write(root / "README.md", "See [intro](docs/intro.md).\n")
+            result = _run_checker(root)
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("docs/intro.md", result.stdout + result.stderr)
+
+    def test_a_link_whose_case_matches_the_real_filename_passes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write(root / "docs" / "Intro.md", "# Intro\n")
+            _write(root / "README.md", "See [intro](docs/Intro.md).\n")
+            result = _run_checker(root)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
 class GitScopedScanningTests(unittest.TestCase):
     def test_broken_link_in_a_gitignored_file_is_not_scanned(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -181,7 +206,65 @@ class SuccessSummaryTests(unittest.TestCase):
             _write(root / "README.md", "See [target](target.md) and [it again](target.md).\n")
             result = _run_checker(root)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertIn("2", result.stdout)
+            # "2 relative link(s) checked", not a bare "2": the file count
+            # ("across 2 markdown file(s)") also contributes a lone "2" to
+            # this line, so a bare-digit assertion here would still pass
+            # even if the link count itself were wrong.
+            self.assertIn("2 relative link(s) checked", result.stdout)
+
+
+class CaseSensitivityScopeTests(unittest.TestCase):
+    """The case check must be scoped to components under root, never an
+    ancestor this repository does not own: a root passed to the checker
+    under a different case (a mount point, a symlinked checkout) must
+    not make every correct link inside it look broken."""
+
+    def test_a_root_passed_with_different_case_does_not_break_correct_links(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write(root / "target.md", "# Target\n")
+            _write(root / "README.md", "See [target](target.md).\n")
+
+            # A case-mismatched alias for root's own name. Only
+            # constructible on a case-insensitive filesystem (macOS's
+            # default): elsewhere this path simply does not exist, and
+            # that is a different, already-covered failure ("ROOT is not
+            # a directory"), not this one.
+            alt_root = root.parent / root.name.swapcase()
+            if not alt_root.is_dir():
+                self.skipTest(
+                    "filesystem is case-sensitive; root-aliasing not reproducible here"
+                )
+
+            result = _run_checker(alt_root)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
+class UnreadableAncestorTests(unittest.TestCase):
+    """decision 34: a file (or, here, a directory) this checker cannot
+    read is an error, not a silent finding. Reporting an unreadable
+    ancestor as though the link were broken hides a permissions problem
+    behind a false claim about the target's own correctness."""
+
+    def test_an_unreadable_ancestor_directory_is_an_error_not_a_broken_link(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            locked = root / "locked"
+            locked.mkdir()
+            _write(locked / "target.md", "# Target\n")
+            _write(root / "README.md", "See [target](locked/target.md).\n")
+            import os
+
+            os.chmod(locked, 0o000)
+            try:
+                if os.access(locked, os.R_OK):
+                    self.skipTest("running as a user that ignores directory permissions")
+                result = _run_checker(root)
+            finally:
+                os.chmod(locked, 0o755)
+
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            self.assertIn("locked", result.stdout + result.stderr)
 
 
 class RealRepositoryTests(unittest.TestCase):

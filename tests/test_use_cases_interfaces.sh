@@ -195,6 +195,8 @@ run_pair() {
         else
             fail "$name.py --backend pysnmp exited non-zero: $(cat "$WORK_DIR/$name.pysnmp.err")"
         fi
+    else
+        skip "$name.py --backend pysnmp comparison: pysnmp is not importable by $(command -v python3 2>/dev/null || echo 'python3'); this repository installs nothing to fix that (decision 50)"
     fi
 }
 
@@ -207,10 +209,6 @@ row_count() {
     # row_count FILE: number of data rows, excluding the header line.
     awk 'END{print NR-1}' "$1"
 }
-
-if [[ "$PYSNMP_AVAILABLE" -eq 0 ]]; then
-    skip "pysnmp-backend comparison: pysnmp is not importable by $(command -v python3 2>/dev/null || echo 'python3'); this repository installs nothing to fix that (decision 50)"
-fi
 
 # start_side_agent NAME CONTENT
 #   Starts a second, throwaway offline agent -- this repository's own

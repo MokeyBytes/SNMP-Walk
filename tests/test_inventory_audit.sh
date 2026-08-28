@@ -151,9 +151,12 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# 2. Run the Python implementation, gated on pysnmp the same way
-#    tests/test_lib_python.py already gates its own pysnmp-backed cases
-#    (decision 34): loud and non-zero on a fresh clone, never a silent skip.
+# 2. Run the Python implementation. pysnmp is a genuinely optional
+#    dependency (decision 77): its absence is a loud skip-and-pass naming
+#    what will not run, matching tests/test_lib_python.py and
+#    tests/test_use_cases_interfaces.sh, never a reason to fail this
+#    suite outright. The lab itself is not optional -- section 0 above
+#    and "lab/lab.sh up" failing hard, just above, already cover that.
 # ---------------------------------------------------------------------------
 PY_OUT="$WORK_DIR/py.out"
 PY_ERR="$WORK_DIR/py.err"
@@ -171,15 +174,6 @@ if [[ "$PYSNMP_AVAILABLE" -eq 1 ]]; then
 else
     echo "UNVERIFIED: pysnmp is not installed under $PYTHON_BIN (pip install -r requirements.txt)." >&2
     echo "  the byte-identical, tree, role-mapping and sensor-arithmetic checks below will not run." >&2
-    if [[ "${SNMPAUDIT_ALLOW_UNVERIFIED:-}" != "1" ]]; then
-        echo "Set SNMPAUDIT_ALLOW_UNVERIFIED=1 to run anyway (same message, exit status reflects only what ran)." >&2
-        fail "pysnmp not available under $PYTHON_BIN and SNMPAUDIT_ALLOW_UNVERIFIED is not set to 1"
-        summary
-        exit $?
-    fi
-fi
-
-if [[ "$PYSNMP_AVAILABLE" -eq 0 ]]; then
     summary
     exit $?
 fi

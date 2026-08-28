@@ -39,12 +39,14 @@ Standard library only, so this runs unmodified on a stock enterprise host.
 
 from __future__ import annotations
 
-import os
 import re
-import subprocess
 import sys
 from pathlib import Path
 from urllib.parse import urlsplit
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from tests._scan_scope import scan_scope
 
 # [text](target) — target runs up to the first unescaped ')'. Markdown
 # link targets in this repository never contain a literal ')', so this
@@ -56,65 +58,13 @@ LINK_PATTERN = re.compile(r"\[[^\]]*\]\(([^)\s]+)\)")
 FENCE_PATTERN = re.compile(r"^\s*```")
 
 
-def _git_scoped_md_files(root: Path) -> list[Path] | None:
-    """The *.md files git considers in scope under root: tracked plus
-    untracked-but-not-ignored, as absolute paths. Returns None when root
-    is not inside a git work tree or git is unavailable, so the caller
-    falls back to a full walk rather than treating either as an error."""
-    try:
-        probe = subprocess.run(
-            ["git", "-C", str(root), "rev-parse", "--is-inside-work-tree"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-    except OSError:
-        return None
-    if probe.returncode != 0 or probe.stdout.strip() != "true":
-        return None
-
-    try:
-        listing = subprocess.run(
-            [
-                "git",
-                "-C",
-                str(root),
-                "ls-files",
-                "--cached",
-                "--others",
-                "--exclude-standard",
-                "-z",
-                "--",
-                "*.md",
-            ],
-            capture_output=True,
-            check=False,
-        )
-    except OSError:
-        return None
-    if listing.returncode != 0:
-        return None
-
-    return [
-        root / os.fsdecode(relative)
-        for relative in listing.stdout.split(b"\x00")
-        if relative
-    ]
-
-
 def iter_markdown_files(root: Path) -> tuple[str, list[Path]]:
-    """Return (scan_mode, files), mirroring
-    check_oid_citations.py's iter_scanned_files."""
-    git_files = _git_scoped_md_files(root)
-    if git_files is not None:
-        return "git-tracked files only, ignored paths excluded", sorted(git_files)
-
-    files = sorted(
-        path
-        for path in root.rglob("*.md")
-        if ".git" not in path.relative_to(root).parts
-    )
-    return "full filesystem walk (not a git work tree)", files
+    """Return (mode_description, files): every tracked or
+    untracked-but-not-ignored *.md file under root, or (when root is not
+    a git work tree) every *.md file found by a full filesystem walk.
+    Delegates the git-vs-walk decision to tests/_scan_scope.py, shared
+    with check_oid_citations.py's own iter_scanned_files (decision 71)."""
+    return scan_scope(root, ".md")
 
 
 def strip_fenced_code_blocks(text: str) -> str:
@@ -146,6 +96,61 @@ def target_path(target: str) -> str:
     return target.split("#", 1)[0]
 
 
+class AncestorUnreadableError(Exception):
+    """Raised when a directory component of a link target cannot be read
+    at all (a permissions problem, typically), as distinct from a
+    component that is readable but genuinely does not contain the name
+    being looked for. decision 34 draws exactly this line for a file this
+    checker cannot decode; the same distinction applies here: an
+    unreadable ancestor is an error in the environment, not evidence that
+    the link is broken."""
+
+
+def exists_case_sensitive(path: Path, root: Path) -> bool:
+    """Like Path.exists(), except case-sensitive on every platform.
+    Path.exists() alone is case-insensitive on a case-insensitive
+    filesystem (macOS's default, notably: 'docs/Intro.md' is found by a
+    link written 'docs/intro.md'), which would let a case-mismatched
+    link pass a contributor's own local run and then break on the Linux
+    CI runner and in GitHub's own case-sensitive renderer.
+
+    Case is verified only for components under root: this checker owns
+    the repository's own tree, not the mount point or checkout directory
+    it happens to be sitting under, so a root invoked under a different
+    case (or a case-insensitive filesystem's own idea of root's spelling)
+    must not make every correctly-cased link inside it look broken.
+    Everything above root is trusted via the ordinary, case-insensitive
+    Path.exists() contract instead.
+
+    Raises AncestorUnreadableError, rather than returning False, when a
+    directory component under root cannot be listed at all: that is a
+    reason this checker cannot answer the question, not evidence the
+    link is broken (decision 34)."""
+    resolved = path.resolve()
+    root_resolved = root.resolve()
+    try:
+        relative_parts = resolved.relative_to(root_resolved).parts
+    except ValueError:
+        # The target resolves outside root entirely (a symlink, or a
+        # '../..' that escapes the tree this checker owns): this
+        # checker has no case authority there, so fall back to the
+        # ordinary, case-insensitive check.
+        return resolved.exists()
+
+    if not root_resolved.is_dir():
+        return False
+    current = root_resolved
+    for part in relative_parts:
+        try:
+            names = {entry.name for entry in current.iterdir()}
+        except OSError as exc:
+            raise AncestorUnreadableError(f"{current}: {exc}") from exc
+        if part not in names:
+            return False
+        current = current / part
+    return True
+
+
 def check(root: Path) -> int:
     mode_description, files = iter_markdown_files(root)
 
@@ -170,7 +175,12 @@ def check(root: Path) -> int:
                     continue
                 total_links_checked += 1
                 resolved = (path.parent / rel).resolve()
-                if not resolved.exists():
+                try:
+                    found = exists_case_sensitive(resolved, root)
+                except AncestorUnreadableError as exc:
+                    print(f"error: {path}:{lineno}: {exc}", file=sys.stderr)
+                    return 2
+                if not found:
                     total_broken += 1
                     findings.append((path, lineno, target))
 

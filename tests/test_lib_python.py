@@ -30,14 +30,17 @@ need it running concurrently); override the host/port with the ``LAB_HOST``
 and ``LAB_PORT`` environment variables (decision 54), matching
 ``lab/lab.sh``'s own defaults when unset.
 
-Decision 34: a fresh clone must not report success while silently skipping
-what actually proves this slice works. If pysnmp is not installed or the
-lab is not reachable, running this file as a script, or through
-``python -m unittest tests.test_lib_python``, exits non-zero and names what
-did not run, before a single test executes. Set
-``SNMPAUDIT_ALLOW_UNVERIFIED=1`` to run anyway (for example, to exercise
-only the pure-logic tests on a host with neither installed); the same
-message still prints, so the gap is visible rather than silent.
+Decision 77: pysnmp is a genuinely optional dependency, so its absence is a
+loud skip-and-pass, never a reason to fail this suite (matching
+tests/test_use_cases_interfaces.sh and tests/test_inventory_audit.sh).
+Decision 34: the lab being unreachable is different — nearly every
+network-touching class here depends on it — so a fresh clone with no lab
+still exits non-zero and names what did not run, before a single test
+executes, rather than reporting success having silently skipped what
+actually proves this slice works. Set ``SNMPAUDIT_ALLOW_UNVERIFIED=1`` to
+run anyway (for example, to exercise only the pure-logic tests with no lab
+running); the same message still prints, so the gap is visible rather than
+silent.
 
 Uses unittest, not pytest (decision 26), so it runs on a stock host.
 """
@@ -142,31 +145,49 @@ _ALLOW_UNVERIFIED_ENV_VAR = "SNMPAUDIT_ALLOW_UNVERIFIED"
 
 
 def _fresh_clone_gate() -> None:
-    """decision 34: fail loudly, before any test runs, rather than let a
-    fresh clone with no venv and no lab report success having silently
-    skipped the tests that prove this slice works.
+    """Two different kinds of "missing", handled two different ways
+    (decision 77).
+
+    pysnmp is a genuinely optional dependency: most of this suite runs
+    without it, through the subprocess backend, so its absence is a loud
+    skip-and-pass naming every class that will not run
+    (@unittest.skipUnless already reports each one individually; this is
+    the single summary line printed before any of them do) — never a
+    reason to fail the whole suite. This is the behaviour
+    tests/test_use_cases_interfaces.sh already had for the same
+    situation, and tests/test_inventory_audit.sh now matches it too.
+
+    The lab being unreachable is a different kind of missing: nearly
+    every network-touching class in this file depends on it, so a run
+    with no lab is close to examining nothing at all. That still fails
+    loudly by default (decision 34's principle: a fresh clone must not
+    report success having silently skipped what actually proves this
+    slice works), unless SNMPAUDIT_ALLOW_UNVERIFIED=1 says the gap is
+    deliberate.
     """
-    missing = []
     if not PYSNMP_AVAILABLE:
-        missing.append(
-            "pysnmp is not installed (pip install -r requirements.txt): "
+        print(
+            "UNVERIFIED: pysnmp is not installed (pip install -r "
+            "requirements.txt). The following will not run: "
             "CapabilityDetectionTests, PysnmpBackendAgainstLabTests, "
             "BothBackendsAgreeTests, BothBackendsAgreeAcrossSmiTypesTests, "
             "DeadApiReproductionTests, and pysnmp's own ErrorTranslationTests "
-            "cases will not run."
+            "cases."
         )
-    if not LAB_UP:
-        missing.append(
-            f"the lab is not reachable on {LAB_HOST}:{LAB_PORT} (run "
+
+    if LAB_UP:
+        return
+
+    lines = [
+        "UNVERIFIED — the following will not run:",
+        (
+            f"  - the lab is not reachable on {LAB_HOST}:{LAB_PORT} (run "
             "lab/lab.sh up first, or set LAB_HOST/LAB_PORT): "
             "SubprocessBackendAgainstLabTests, PysnmpBackendAgainstLabTests, "
             "BothBackendsAgreeTests, and BothBackendsAgreeAcrossSmiTypesTests "
             "will not run."
-        )
-    if not missing:
-        return
-
-    lines = ["UNVERIFIED — the following will not run:", *(f"  - {m}" for m in missing)]
+        ),
+    ]
     if os.environ.get(_ALLOW_UNVERIFIED_ENV_VAR) == "1":
         print("\n".join(lines))
         print(
@@ -473,8 +494,18 @@ class CredentialsFileTests(unittest.TestCase):
         try:
             with unittest.mock.patch(
                 "lib.snmpaudit.credentials.Path.stat", side_effect=_stat_side_effect
-            ), self.assertRaises(CredentialsError):
+            ), self.assertRaises(CredentialsError) as ctx:
                 load_credentials(path)
+            # Asserts the mechanism (decision 60's own fail-closed
+            # reasoning), not merely the exception type: if the
+            # production existence/permission check is ever rewritten
+            # around a bare stat() that raises for an unrelated reason
+            # (a genuinely missing file, say), this must not go green
+            # off that different CredentialsError instead of the one
+            # this test means to exercise.
+            self.assertIn(
+                "cannot determine the permissions", str(ctx.exception)
+            )
         finally:
             path.unlink()
 
