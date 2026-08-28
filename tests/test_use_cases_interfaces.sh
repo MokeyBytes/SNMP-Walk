@@ -454,13 +454,23 @@ fi
 # 7. Recipe 6: neighbour discovery
 # ---------------------------------------------------------------------------
 
-echo "=== 06-neighbor-discovery: CDP and LLDP agree on the same two neighbours ==="
+echo "=== 06-neighbor-discovery: CDP and LLDP agree on two neighbours, and a third is CDP-only ==="
 run_pair "06-neighbor-discovery"
 OUT="$WORK_DIR/06-neighbor-discovery.sh.out"
-if [[ "$(row_count "$OUT")" -eq 4 ]]; then
-    pass "06-neighbor-discovery: 4 rows (2 CDP + 2 LLDP)"
+# Decision 76: Te1/1/2 (ifIndex 18) carries a CDP neighbour with no
+# LLDP counterpart, so this fixture's CDP branch is genuinely reachable
+# instead of always agreeing with LLDP by coincidence. That makes the
+# right row count 5 (3 CDP + 2 LLDP), not the 4 a purely-agreeing
+# fixture would produce -- and asserting the count alone can't tell
+# "CDP found a real extra neighbour" apart from "CDP or LLDP duplicated
+# a row" or "CDP fired on a port that also has LLDP", so every case
+# below is checked by protocol and by ifIndex, not by count alone.
+CDP_COUNT="$(awk -F'\t' '$1=="cdp"' "$OUT" | wc -l | tr -d ' ')"
+LLDP_COUNT="$(awk -F'\t' '$1=="lldp"' "$OUT" | wc -l | tr -d ' ')"
+if [[ "$CDP_COUNT" -eq 3 && "$LLDP_COUNT" -eq 2 ]]; then
+    pass "06-neighbor-discovery: 3 CDP rows and 2 LLDP rows (5 total)"
 else
-    fail "06-neighbor-discovery: expected 4 rows, got $(row_count "$OUT")"
+    fail "06-neighbor-discovery: expected 3 CDP + 2 LLDP rows, got $CDP_COUNT CDP + $LLDP_COUNT LLDP"
 fi
 CDP_17="$(awk -F'\t' '$1=="cdp" && $2==17{print $4}' "$OUT")"
 LLDP_17="$(awk -F'\t' '$1=="lldp" && $2==17{print $4}' "$OUT")"
@@ -475,6 +485,18 @@ if [[ "$CDP_19" == "core-sw2.example.invalid" && "$LLDP_19" == "core-sw2.example
     pass "06-neighbor-discovery: CDP and LLDP also agree ifIndex 19's neighbour is core-sw2.example.invalid"
 else
     fail "06-neighbor-discovery: CDP/LLDP disagree on ifIndex 19's neighbour: cdp=$CDP_19 lldp=$LLDP_19"
+fi
+CDP_18="$(awk -F'\t' '$1=="cdp" && $2==18{print $4}' "$OUT")"
+LLDP_18="$(awk -F'\t' '$1=="lldp" && $2==18{print $4}' "$OUT")"
+if [[ "$CDP_18" == "legacy-agg1.example.invalid" ]]; then
+    pass "06-neighbor-discovery: ifIndex 18's CDP-only neighbour legacy-agg1.example.invalid is present, attributed to cdp"
+else
+    fail "06-neighbor-discovery: ifIndex 18's CDP neighbour is wrong or missing: cdp=$CDP_18"
+fi
+if [[ -z "$LLDP_18" ]]; then
+    pass "06-neighbor-discovery: ifIndex 18 has no LLDP row -- the CDP branch genuinely found something LLDP did not"
+else
+    fail "06-neighbor-discovery: ifIndex 18 unexpectedly has an LLDP neighbour too: lldp=$LLDP_18"
 fi
 
 echo "=== 06-neighbor-discovery: lldpLocPortDesc, a source neither CDP nor the BRIDGE-MIB translation touches, names the same interfaces ==="
