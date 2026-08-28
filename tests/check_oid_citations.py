@@ -15,10 +15,14 @@ that are not ignored (``git ls-files --cached --others
 working scratch, is process history, not reader-facing content, and a
 fabricated OID quoted there as evidence is not a defect. When ROOT is not
 a git work tree, or git is unavailable, the checker falls back to walking
-every file on disk, skipping only ``.git/`` and anything that looks
-binary; it does not attempt to parse ``.gitignore`` itself, since a
-partial reimplementation of those semantics would be worse than an honest
-fallback. Either way there is no extension allowlist: a fabricated OID in
+every file on disk, pruning a short, named list of directories a real
+working copy grows that this repository's own ``.gitignore`` also lists
+(``.venv/``, ``lab/.venv/``, ``lab/run/``, ``mibs/downloaded/``, plus
+``.git/`` and Python's own cache directories -- tests/_scan_scope.py names
+the pruned list) and skipping anything that looks binary; it does not
+attempt to parse ``.gitignore`` itself, since a partial reimplementation
+of those semantics would be worse than an honest fallback. Either way
+there is no extension allowlist: a fabricated OID in
 a ``Makefile`` or a CI workflow file is exactly as much a defect as one in
 a Markdown document, and the summary states which mode was used.
 
@@ -58,7 +62,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from tests._scan_scope import scan_scope
+from tests._scan_scope import SKIP_DIR_NAMES, scan_scope
 
 # Dotted-decimal OID, rooted at 1.3.6.1 (the standard internet subtree) or
 # at 1.0.8802 (LLDP-MIB's IEEE-assigned root). Requires at least seven arcs
@@ -93,9 +97,6 @@ ALWAYS_EXCLUDED_RELATIVE_PATHS = {
     "reference/oids.csv",
     "reference/oid-exceptions.txt",
 }
-
-# Directories never descended into, independent of the exceptions file.
-SKIP_DIR_NAMES = {".git"}
 
 WILDCARD_CHARS = set("*?[")
 
@@ -277,14 +278,15 @@ def iter_scanned_files(root: Path) -> tuple[str, list[Path]]:
     """Return (mode_description, files): every file this checker should
     scan under root, plus a description of which scan produced them. The
     git-vs-walk decision itself is tests/_scan_scope.py's, shared with
-    check_links.py (decision 71); this function applies the checker's own
-    remaining rules on top: no extension allowlist (an unrecognised
-    extension, or none at all, is scanned exactly like any other text
-    file), directories are dropped, this script's own source and the
-    always-excluded reference files are skipped, and .git/ is never
-    descended into even by the walk fallback. Whether a given file looks
-    binary or fails to decode is decided when it is read, not here, so
-    there is one place that answers that question rather than two."""
+    check_links.py (decision 71), and scan_scope() already returns files
+    only, with SKIP_DIR_NAMES pruned in both modes; this function applies
+    only the checker's own remaining rules on top: no extension allowlist
+    (an unrecognised extension, or none at all, is scanned exactly like
+    any other text file), and this script's own source and the
+    always-excluded reference files are skipped. Whether a given file
+    looks binary or fails to decode is decided when it is read, not
+    here, so there is one place that answers that question rather than
+    two."""
     excluded = {(root / rel).resolve() for rel in ALWAYS_EXCLUDED_RELATIVE_PATHS}
     checker_path = Path(__file__).resolve()
 
@@ -292,10 +294,6 @@ def iter_scanned_files(root: Path) -> tuple[str, list[Path]]:
 
     files: list[Path] = []
     for path in candidates:
-        if not path.is_file():
-            continue
-        if any(part in SKIP_DIR_NAMES for part in path.relative_to(root).parts):
-            continue
         resolved = path.resolve()
         if resolved == checker_path or resolved in excluded:
             continue
