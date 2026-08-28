@@ -45,6 +45,7 @@ Uses unittest, not pytest (decision 26), so it runs on a stock host.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -56,7 +57,7 @@ from typing import ClassVar
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
-from lib.snmpaudit import errors
+from lib.snmpaudit import cli_capabilities, errors
 from lib.snmpaudit.backends import Row, WalkError, is_strict_descendant, render_octets
 from lib.snmpaudit.backends.subprocess_backend import (
     SubprocessBackend,
@@ -184,6 +185,25 @@ def write_credentials_file(text: str, mode: int = 0o600) -> Path:
     path = Path(handle.name)
     path.chmod(mode)
     return path
+
+
+def install_fake_snmp_tool(bin_dir: Path, name: str, log_path: Path) -> None:
+    """A stand-in for snmpget/snmpbulkwalk that logs its own invocation and
+    always "succeeds", used to prove a tool was, or was not, actually
+    invoked, without touching the real net-snmp binaries or the network.
+    Deliberately does not implement --help: a capability check that ever
+    ran this instead of the real snmpwalk would see unparseable output and
+    fail closed, which is the behaviour under test in some of the cases
+    that use this, not a bug in the fake tool.
+    """
+    script = bin_dir / name
+    script.write_text(
+        "#!/bin/sh\n"
+        f'printf \'%s\\n\' "$*" >> "{log_path}"\n'
+        'printf \'.1.3.6.1.2.1.1.1.0 fake\\n\'\n'
+        "exit 0\n"
+    )
+    script.chmod(0o700)
 
 
 class CredentialsFileTests(unittest.TestCase):
@@ -513,6 +533,107 @@ class CapabilityDetectionTests(unittest.TestCase):
         self.assertIn("AES", names)
 
 
+class ClientCapabilityDetectionTests(unittest.TestCase):
+    """decision 20, decision 63: SubprocessBackend shells out to the local
+    net-snmp binaries, so its capability check has to ask *them*, not
+    pysnmp, what they support. lib.snmpaudit.cli_capabilities mirrors
+    lib/snmp_common.sh's own `_snmp_client_protocols`/
+    `snmp_require_protocol` (bash-toolkit worktree, read-only reference).
+
+    MD5/DES are used as the "definitely supported" case and
+    "NOT-A-REAL-ALGORITHM" as the "definitely unsupported" case, rather
+    than hard-coding this machine's specific SHA-2/AES-256 gap, so these
+    pass unchanged on a RHEL client that offers the full RFC 7860 set too
+    (matching the bash suite's own tests/test_lib_bash.sh precedent).
+    """
+
+    def test_advertised_algorithms_include_the_universal_baseline(self):
+        auth = cli_capabilities.client_auth_protocols()
+        priv = cli_capabilities.client_priv_protocols()
+        self.assertIsNotNone(auth)
+        self.assertIsNotNone(priv)
+        self.assertIn("MD5", auth)
+        self.assertIn("DES", priv)
+
+    def test_advertised_protocols_are_actually_in_the_live_help_text(self):
+        # Independent oracle: re-parses the same live --help text with a
+        # different extraction than cli_capabilities' own regex, so a
+        # mutation that replaced the real parse with hard-coded constants
+        # would disagree with this instead of trivially agreeing with it.
+        raw_help = subprocess.run(
+            ["snmpwalk", "--help"], capture_output=True, text=True, check=False
+        )
+        raw_text = raw_help.stdout + raw_help.stderr
+        oracle_auth = re.findall(r"authentication protocol \(([^)]*)\)", raw_text)
+        oracle_priv = re.findall(r"privacy protocol \(([^)]*)\)", raw_text)
+        self.assertTrue(oracle_auth, "oracle found no auth protocol text to compare against")
+        self.assertTrue(oracle_priv, "oracle found no priv protocol text to compare against")
+        for name in cli_capabilities.client_auth_protocols():
+            self.assertIn(name, oracle_auth[0].split("|"))
+        for name in cli_capabilities.client_priv_protocols():
+            self.assertIn(name, oracle_priv[0].split("|"))
+
+    def test_a_supported_algorithm_is_accepted_without_raising(self):
+        cli_capabilities.require_auth_protocol("MD5")
+        cli_capabilities.require_priv_protocol("DES")
+
+    def test_an_unsupported_auth_algorithm_is_refused_naming_the_client_not_a_credential(self):
+        with self.assertRaises(cli_capabilities.ClientCapabilityError) as ctx:
+            cli_capabilities.require_auth_protocol("NOT-A-REAL-ALGORITHM")
+        message = str(ctx.exception)
+        self.assertIn("does not support", message)
+        self.assertIn("not a rejected credential", message)
+        self.assertIn("NOT-A-REAL-ALGORITHM", message)
+        self.assertNotIn("wrong password", message)
+        self.assertNotIn("authentication failure", message)
+
+    def test_an_unsupported_priv_algorithm_is_refused_the_same_way(self):
+        with self.assertRaises(cli_capabilities.ClientCapabilityError) as ctx:
+            cli_capabilities.require_priv_protocol("NOT-A-REAL-ALGORITHM")
+        message = str(ctx.exception)
+        self.assertIn("does not support", message)
+        self.assertIn("not a rejected credential", message)
+
+    def test_refusal_names_the_client_and_its_version(self):
+        with self.assertRaises(cli_capabilities.ClientCapabilityError) as ctx:
+            cli_capabilities.require_auth_protocol("NOT-A-REAL-ALGORITHM")
+        self.assertIn(cli_capabilities._client_version(), str(ctx.exception))
+
+    def test_sha256_is_refused_on_a_client_that_does_not_advertise_it(self):
+        # Reproduces the exact defect measured against this repository's
+        # own credentials format: SNMP_AUTH_PROTOCOL=SHA-256 against
+        # net-snmp 5.6.2.1, which offers only MD5|SHA. Skips, rather than
+        # false-failing, on a client new enough to actually support it.
+        if "SHA-256" in (cli_capabilities.client_auth_protocols() or []):
+            self.skipTest("this machine's net-snmp client already supports SHA-256")
+        with self.assertRaises(cli_capabilities.ClientCapabilityError) as ctx:
+            cli_capabilities.require_auth_protocol("SHA-256")
+        self.assertIn("SHA-256", str(ctx.exception))
+
+    def test_fails_closed_when_the_help_output_cannot_be_parsed(self):
+        # An algorithm that would otherwise be accepted (MD5) must still be
+        # refused when the client's own --help text does not match the
+        # expected shape: guessing "probably fine" here is the unsafe
+        # direction (decision 60 makes the same call for a credentials
+        # file's permission bits).
+        with (
+            unittest.mock.patch(
+                "lib.snmpaudit.cli_capabilities._help_text",
+                return_value="this text mentions no protocols at all",
+            ),
+            self.assertRaises(cli_capabilities.ClientCapabilityError) as ctx,
+        ):
+            cli_capabilities.require_auth_protocol("MD5")
+        self.assertIn("could not determine", str(ctx.exception))
+
+    def test_fails_closed_when_the_client_binary_is_entirely_missing(self):
+        with (
+            unittest.mock.patch("lib.snmpaudit.cli_capabilities._help_text", return_value=""),
+            self.assertRaises(cli_capabilities.ClientCapabilityError),
+        ):
+            cli_capabilities.require_priv_protocol("DES")
+
+
 class SubprocessCliTokenTests(unittest.TestCase):
     """The net-snmp CLI token spelling SubprocessBackend and its
     snmp.conf directives both use (decision 51)."""
@@ -621,6 +742,100 @@ class SubprocessArgumentBuildingTests(unittest.TestCase):
         finally:
             os.environ["PATH"] = old_path
         self.assertIn("PATH", str(ctx.exception))
+
+
+class SubprocessBackendClientCapabilityTests(unittest.TestCase):
+    """decision 20, decision 63: SubprocessBackend must refuse an
+    auth/priv algorithm this machine's net-snmp client cannot perform,
+    before ever invoking snmpget/snmpbulkwalk, naming the client and its
+    version rather than surfacing net-snmp's own unclassified failure.
+    Refusal happens before any network call, so none of this needs the
+    lab running.
+    """
+
+    @staticmethod
+    def _v3_creds(auth_protocol: str, priv_protocol: str) -> Credentials:
+        return Credentials(
+            version="v3",
+            username="auditor",
+            auth_protocol=auth_protocol,
+            auth_password="correcthorsebattery",
+            priv_protocol=priv_protocol,
+            priv_password="staplecorrecthorse",
+        )
+
+    def _run_get_against_fake_tool(self, creds: Credentials, oid: str = OID_SYS_DESCR_0):
+        """Point PATH at a fake snmpget/snmpbulkwalk (real system snmpwalk
+        still reachable behind it, for a real capability check) and run
+        ``backend.get(oid)``. Returns ``(row_or_None, exception_or_None,
+        log_path)``; ``log_path`` exists, with the fake tool's logged argv
+        inside it, only if the fake tool actually ran.
+        """
+        backend = SubprocessBackend("127.0.0.1", 11161, creds)
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_dir = Path(tmp)
+            log_path = bin_dir / "argv.log"
+            install_fake_snmp_tool(bin_dir, "snmpget", log_path)
+            install_fake_snmp_tool(bin_dir, "snmpbulkwalk", log_path)
+            old_path = os.environ.get("PATH", "")
+            os.environ["PATH"] = f"{bin_dir}{os.pathsep}{old_path}"
+            try:
+                row = backend.get(oid)
+                return row, None, log_path.exists()
+            except Exception as exc:  # noqa: BLE001 - re-raised to the caller as data
+                return None, exc, log_path.exists()
+            finally:
+                os.environ["PATH"] = old_path
+
+    def test_v2c_credentials_never_trigger_a_capability_check(self):
+        creds = Credentials(version="v2c", community="public")
+        row, exc, tool_ran = self._run_get_against_fake_tool(creds)
+        self.assertIsNone(exc)
+        self.assertEqual(row.value, "fake")
+        self.assertTrue(tool_ran, "snmpget was never invoked")
+
+    def test_a_supported_v3_algorithm_proceeds_to_invoke_the_client(self):
+        creds = self._v3_creds(auth_protocol="MD5", priv_protocol="DES")
+        row, exc, tool_ran = self._run_get_against_fake_tool(creds)
+        self.assertIsNone(exc)
+        self.assertEqual(row.value, "fake")
+        self.assertTrue(tool_ran, "snmpget was never invoked")
+
+    def test_an_unsupported_v3_auth_algorithm_is_refused_before_the_client_ever_runs(self):
+        # Reproduces the measured defect directly: SNMP_AUTH_PROTOCOL=SHA-256
+        # against this machine's net-snmp 5.6.2.1, which offers only
+        # MD5|SHA. Skips, rather than false-failing, on a client new
+        # enough to actually support SHA-256.
+        if "SHA-256" in (cli_capabilities.client_auth_protocols() or []):
+            self.skipTest("this machine's net-snmp client already supports SHA-256")
+        creds = self._v3_creds(auth_protocol="SHA256", priv_protocol="AES")
+        _row, exc, tool_ran = self._run_get_against_fake_tool(creds)
+        self.assertFalse(tool_ran, "snmpget ran despite the unsupported algorithm")
+        self.assertIsInstance(exc, cli_capabilities.ClientCapabilityError)
+        message = str(exc)
+        self.assertIn("SHA-256", message)
+        self.assertIn("does not support", message)
+        self.assertNotIn("Unclassified", message)
+
+    def test_an_unsupported_v3_priv_algorithm_is_refused_before_the_client_ever_runs(self):
+        if "AES-256" in (cli_capabilities.client_priv_protocols() or []):
+            self.skipTest("this machine's net-snmp client already supports AES-256")
+        creds = self._v3_creds(auth_protocol="SHA", priv_protocol="AES256")
+        _row, exc, tool_ran = self._run_get_against_fake_tool(creds)
+        self.assertFalse(tool_ran, "snmpget ran despite the unsupported algorithm")
+        self.assertIsInstance(exc, cli_capabilities.ClientCapabilityError)
+        self.assertIn("AES-256", str(exc))
+
+    def test_fails_closed_when_the_clients_help_output_is_unparseable(self):
+        creds = self._v3_creds(auth_protocol="MD5", priv_protocol="DES")
+        with unittest.mock.patch(
+            "lib.snmpaudit.cli_capabilities._help_text",
+            return_value="garbage, no protocols mentioned here",
+        ):
+            _row, exc, tool_ran = self._run_get_against_fake_tool(creds)
+        self.assertFalse(tool_ran, "snmpget ran despite unparseable --help output")
+        self.assertIsInstance(exc, cli_capabilities.ClientCapabilityError)
+        self.assertIn("could not determine", str(exc))
 
 
 class SnmpConfEnvironmentTests(unittest.TestCase):

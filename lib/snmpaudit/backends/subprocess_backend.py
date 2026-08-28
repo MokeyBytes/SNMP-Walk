@@ -34,6 +34,16 @@ directly against the offline lab:
   ``PysnmpBackend`` returns with no MIB loaded. ``render_octets`` (see
   ``backends/__init__.py``) then normalises OctetString values, including
   net-snmp's own quoting, the same way for both backends.
+- Every ``get``/``walk`` checks a requested v3 auth/priv algorithm against
+  what this machine's own net-snmp client actually advertises, through
+  ``cli_capabilities``, before running ``snmpget``/``snmpbulkwalk`` at all
+  (decision 20, decision 63). Without this, an algorithm this machine's
+  client is too old to offer reaches net-snmp itself, which fails with its
+  own flag or crypto error, indistinguishable three frames down from a
+  rejected credential. ``PysnmpBackend`` checks its own client the same
+  way, through ``capabilities``, against the installed ``pysnmp`` instead:
+  the two checks ask different questions because the two backends shell
+  out to, or import, different things.
 """
 
 from __future__ import annotations
@@ -45,6 +55,7 @@ import subprocess
 import tempfile
 from contextlib import contextmanager
 
+from .. import cli_capabilities
 from ..credentials import Credentials
 from ..errors import diagnose
 from . import Row, WalkError, is_strict_descendant, render_octets
@@ -243,7 +254,21 @@ class SubprocessBackend:
             f"{self._host}:{self._port}",
         ]
 
+    def _check_client_capabilities(self) -> None:
+        """Refuse before ever running net-snmp, if this machine's own
+        client cannot perform a requested v3 algorithm (decision 20,
+        decision 63). A v2c request, or a v3 request with no auth/priv
+        protocol set (``noAuthNoPriv``), triggers no check at all: there is
+        no client-side algorithm to have an opinion about.
+        """
+        credentials = self._credentials
+        if credentials.auth_protocol:
+            cli_capabilities.require_auth_protocol(_cli_auth_token(credentials.auth_protocol))
+        if credentials.priv_protocol:
+            cli_capabilities.require_priv_protocol(_cli_priv_token(credentials.priv_protocol))
+
     def _run(self, tool: str, oid: str) -> subprocess.CompletedProcess[str]:
+        self._check_client_capabilities()
         command = [tool, *_non_secret_args(self._credentials), *self._target_args(), oid]
         with _snmp_conf_environment(self._credentials) as env:
             try:

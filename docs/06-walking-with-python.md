@@ -295,12 +295,86 @@ capabilities.resolve_auth_protocol("SHA512")    # CapabilityError if this pysnmp
 algorithm names, so a script never has to call them directly unless it
 wants to validate a credentials file up front. Both accept either
 spelling a credentials file may carry (`SHA256` or `SHA-256`; decision
-51). `SubprocessBackend` does the equivalent lookup, through its own
-`_cli_auth_token`/`_cli_priv_token`, against net-snmp's `-a`/`-x` token
-spelling instead, for the same reason and accepting the same two
-spellings; `tests/test_lib_python.py` unit-tests both directly, along
+51). `SubprocessBackend` translates the same two spellings through its
+own `_cli_auth_token`/`_cli_priv_token`, into net-snmp's `-a`/`-x` token
+spelling; `tests/test_lib_python.py` unit-tests both directly, along
 with the `snmp.conf` lines and the non-secret argument list described
 above, with no network involved.
+
+That translation alone answers "is this a name net-snmp accepts?", not
+"does *this machine's* net-snmp accept it": `capabilities` checks the
+installed `pysnmp`, which is a Python package a reader controls with
+`pip`, but `SubprocessBackend` shells out to whatever `snmpget` and
+`snmpbulkwalk` binaries happen to already be on `PATH`, and their age is
+entirely outside this repository's control. Without a check against the
+actual local binary, a credentials file asking for an algorithm this
+machine's net-snmp is too old to offer reached net-snmp itself, which
+failed with its own flag or crypto error, three frames down and
+indistinguishable from a rejected credential:
+
+```
+$ python3 -c "..."
+WalkError: Unclassified SNMP client error: No log handling enabled - using stderr logging ...
+```
+
+`lib.snmpaudit.cli_capabilities` closes that gap the same way
+`lib/snmp_common.sh`'s own `_snmp_client_protocols`/
+`snmp_require_protocol` do (bash and Python toolkits read the same
+`snmpwalk --help` text, since every net-snmp client tool documents the
+same v3 auth/priv option set and `--help` needs no network access):
+`SubprocessBackend.get()`/`walk()` call it before running `snmpget` or
+`snmpbulkwalk` at all, and it refuses with a message naming the client
+and its version rather than a bare algorithm name:
+
+```
+$ python3 -c "
+from lib.snmpaudit.credentials import Credentials
+from lib.snmpaudit.backends.subprocess_backend import SubprocessBackend
+from lib.snmpaudit import cli_capabilities
+
+creds = Credentials(
+    version='v3', username='auditor',
+    auth_protocol='SHA-256', auth_password='correcthorsebattery',
+    priv_protocol='AES', priv_password='staplecorrecthorse',
+)
+try:
+    SubprocessBackend('127.0.0.1', 11161, creds).get('1.3.6.1.2.1.1.1.0')
+except cli_capabilities.ClientCapabilityError as exc:
+    print(f'{type(exc).__name__}: {exc}')
+"
+ClientCapabilityError: this machine's SNMP client (NET-SNMP version: 5.6.2.1) does not support authentication protocol 'SHA-256'. It offers: MD5, SHA. This is a limitation of the client on THIS machine, not a rejected credential: no request was sent. Pick one of the algorithms above, or run this against a newer net-snmp build.
+```
+
+The bash toolkit refuses the same credentials file the same way, on the
+same machine:
+
+```
+$ bash -c '. lib/snmp_common.sh; snmp_require_protocol auth SHA-256'
+snmp_require_protocol: this machine's SNMP client (NET-SNMP version: 5.6.2.1) does not support authentication protocol 'SHA-256'.
+  It offers: MD5 SHA.
+  This is a limitation of the client on THIS machine, not a rejected credential:
+  no request was sent. Pick one of the algorithms above, or run this against a
+  newer net-snmp build.
+```
+
+`ClientCapabilityError` is its own type, not a `WalkError`, for the same
+reason `CapabilityError` above is not one: a caller that only catches
+`WalkError` (`mib_support.probe()`, covered further down this lesson)
+must not silently mistake a client limitation for a failed request. If
+`snmpwalk --help`'s output does not contain the `"... protocol
+(A|B|...)"` text this parse expects at all, whether from a net-snmp
+release that changed its wording or a missing binary, `cli_capabilities`
+fails closed and refuses, rather than guessing "probably fine". Decision
+60 already chose that same direction for a credentials file whose
+permission bits cannot be read.
+`tests/test_lib_python.py`'s `ClientCapabilityDetectionTests` and
+`SubprocessBackendClientCapabilityTests` cover both the refusal and this
+fail-closed path, using `MD5`/`DES` (supported by every net-snmp release)
+and a made-up algorithm name, rather than hard-coding this machine's
+particular SHA-2/AES-256 gap, so they pass unchanged against a RHEL
+client that offers the full RFC 7860 set. A v2c credentials file, or a
+v3 `noAuthNoPriv` one, never reaches this check at all: there is no
+client-side algorithm choice to have an opinion about.
 
 ## MIB support probing: unsupported, never empty
 
