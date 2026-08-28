@@ -363,7 +363,7 @@ echo "=== the multi-neighbour rule: the last matching row wins, in both language
 # it: for bash, _pa_lookup is extracted out of the actual script and
 # sourced; for Python, port-audit.py is imported as a module and
 # lldp_neighbors_by_ifindex is called against a fake backend (the one
-# boundary this test needs to control).
+# seam this test needs to control).
 LOOKUP_FN_FILE="$WORK_DIR/pa_lookup_fn.sh"
 awk '/^_pa_lookup\(\) \{/,/^}/' "$BASH_AUDIT" > "$LOOKUP_FN_FILE"
 if [[ -s "$LOOKUP_FN_FILE" ]]; then
