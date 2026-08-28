@@ -187,6 +187,54 @@ if [[ "$PYSNMP_AVAILABLE" -eq 0 ]]; then
     skip "pysnmp-backend comparison: pysnmp is not importable by $(command -v python3 2>/dev/null || echo 'python3'); this repository installs nothing to fix that (decision 50)"
 fi
 
+# start_side_agent NAME CONTENT
+#   Starts a second, throwaway offline agent -- this repository's own
+#   lab responder (decision 50: never installed twice), never the main
+#   lab at $AGENT -- serving CONTENT as community "public" on a port
+#   derived from LAB_PORT, so a concurrent suite run against a
+#   different LAB_PORT does not collide. Used only to prove a recipe's
+#   behaviour on data the main fixture cannot represent (a MIB genuinely
+#   absent, an instance genuinely missing) without editing that fixture
+#   or reference/oids.csv. On success, prints "PID PORT" to stdout. On
+#   failure -- the lab's own venv was never provisioned in this
+#   worktree (lab/lab.sh up has not run), or the chosen port never
+#   answered -- prints nothing and returns 1, so the caller skips
+#   rather than fails.
+SNMPSIM_BIN="$REPO_ROOT/lab/.venv/bin/snmpsim-command-responder"
+
+start_side_agent() {
+    local name="$1" content="$2" dir serve port pid tries=20
+    if [[ ! -x "$SNMPSIM_BIN" ]]; then
+        return 1
+    fi
+    dir="$WORK_DIR/side-agent-$name"
+    serve="$dir/serve"
+    mkdir -p "$serve"
+    printf '%s\n' "$content" >"$serve/public.snmprec"
+    port=$((LAB_PORT + 100 + (RANDOM % 400)))
+    "$SNMPSIM_BIN" "--data-dir=$serve" "--cache-dir=$dir/cache" \
+        "--agent-udpv4-endpoint=127.0.0.1:${port}" \
+        >"$dir/lab.log" 2>&1 &
+    pid=$!
+    while (( tries > 0 )); do
+        if snmpget -v2c -c public -t 1 -r 0 -Oqv "127.0.0.1:${port}" 1.3.6.1.2.1.1.1.0 >/dev/null 2>&1; then
+            printf '%s %s\n' "$pid" "$port"
+            return 0
+        fi
+        tries=$((tries - 1))
+        sleep 0.25
+    done
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    return 1
+}
+
+stop_side_agent() {
+    local pid="$1"
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+}
+
 # ---------------------------------------------------------------------------
 # 2. Recipe 1: interface inventory
 # ---------------------------------------------------------------------------
@@ -233,6 +281,42 @@ else
     fail "02-error-counters: ifIndex 3's counters are wrong: ifInErrors=$(field "$OUT" 1 3 3) fcs=$(field "$OUT" 1 3 7)"
 fi
 
+echo "=== 02-error-counters: the decision-16 probe genuinely gates the FCS column ==="
+# The main lab's fixture has EtherLike-MIB fully populated, so a
+# mutant that skips snmp_probe_mib and walks dot3StatsFCSErrors
+# unconditionally produces the same output there. A second agent with
+# no EtherLike-MIB data at all is the only way to observe the probe
+# actually deciding anything.
+NOETHER_CONTENT='1.3.6.1.2.1.1.1.0|4|no-etherlike test agent
+1.3.6.1.2.1.2.2.1.2.3|4|GigabitEthernet1/0/3
+1.3.6.1.2.1.2.2.1.13.3|65|0
+1.3.6.1.2.1.2.2.1.14.3|65|47
+1.3.6.1.2.1.2.2.1.19.3|65|0
+1.3.6.1.2.1.2.2.1.20.3|65|0
+1.3.6.1.4.1.9.9.500.1.2.1.1.7.9999|4x|00aabbccddee'
+SIDE="$(start_side_agent noetherlike "$NOETHER_CONTENT")"
+if [[ -n "$SIDE" ]]; then
+    SIDE_PID="${SIDE% *}"
+    SIDE_PORT="${SIDE#* }"
+    NOETHER_OUT="$WORK_DIR/02-error-counters.noetherlike.out"
+    NOETHER_ERR="$WORK_DIR/02-error-counters.noetherlike.err"
+    "$UC_DIR/02-error-counters.sh" "127.0.0.1:${SIDE_PORT}" "$CREDS" \
+        >"$NOETHER_OUT" 2>"$NOETHER_ERR"
+    if grep -q "EtherLike-MIB::dot3StatsFCSErrors is unsupported" "$NOETHER_ERR"; then
+        pass "02-error-counters.sh reports EtherLike-MIB unsupported, not silence, against an agent with no EtherLike-MIB data at all"
+    else
+        fail "02-error-counters.sh did not report EtherLike-MIB unsupported against a no-EtherLike-MIB agent: $(cat "$NOETHER_ERR")"
+    fi
+    if [[ "$(field "$NOETHER_OUT" 1 3 7 2>/dev/null)" == "unsupported" ]]; then
+        pass "02-error-counters.sh: the FCS column prints 'unsupported', not a fabricated count, when EtherLike-MIB is genuinely absent"
+    else
+        fail "02-error-counters.sh: the FCS column against a no-EtherLike-MIB agent is wrong: $(field "$NOETHER_OUT" 1 3 7 2>/dev/null)"
+    fi
+    stop_side_agent "$SIDE_PID"
+else
+    skip "decision-16 probe check for 02-error-counters: could not start a second, minimal offline agent ($SNMPSIM_BIN missing, or its port never answered)"
+fi
+
 # ---------------------------------------------------------------------------
 # 4. Recipe 3: VLAN membership
 # ---------------------------------------------------------------------------
@@ -254,6 +338,11 @@ if [[ "$(field "$OUT" 1 16 5)" == "shutdown" ]]; then
     pass "03-vlan-membership: ifIndex 16 is vmPortStatus shutdown"
 else
     fail "03-vlan-membership: ifIndex 16's vmPortStatus is wrong: $(field "$OUT" 1 16 5)"
+fi
+if [[ "$(field "$OUT" 1 1 4)" == "static" ]]; then
+    pass "03-vlan-membership: ifIndex 1's vmVlanType resolves to the label 'static', not a bare integer"
+else
+    fail "03-vlan-membership: ifIndex 1's vmVlanType is wrong: $(field "$OUT" 1 1 4)"
 fi
 if grep -q "Q-BRIDGE-MIB::dot1qVlanStaticName is unsupported" "$WORK_DIR/03-vlan-membership.sh.err"; then
     pass "03-vlan-membership.sh reports Q-BRIDGE-MIB unsupported on stderr"
@@ -292,6 +381,50 @@ if [[ "$(field "$OUT" 1 21 2)" == "Port-channel1" ]]; then
     pass "04-trunk-configuration: ifIndex 21 (the port-channel) is present as a trunk"
 else
     fail "04-trunk-configuration: ifIndex 21 is missing or wrong"
+fi
+if [[ "$(field "$OUT" 1 17 3)" == "trunking" ]]; then
+    pass "04-trunk-configuration: ifIndex 17's trunkStatus resolves to the label 'trunking', not a bare integer"
+else
+    fail "04-trunk-configuration: ifIndex 17's trunkStatus is wrong: $(field "$OUT" 1 17 3)"
+fi
+if grep -q "FETCH-FAILED" "$WORK_DIR/04-trunk-configuration.sh.err" 2>/dev/null; then
+    fail "04-trunk-configuration.sh reported FETCH-FAILED against the healthy lab; the 128-octet bitmap fetch should not fail here"
+else
+    pass "04-trunk-configuration.sh: every vlansEnabled fetch against the healthy lab succeeded (no FETCH-FAILED)"
+fi
+
+echo "=== 04-trunk-configuration: a truncated or missing vlansEnabled bitmap reports FETCH-FAILED, not a blank allowed-VLAN list ==="
+# The main lab's fixture answers every trunk port's 128-octet bitmap
+# in full, so a mutant that only reads the first 16 octets still
+# decodes VLANs 1,10,20,99 correctly there (every set bit in the
+# fixture lives in bytes 0, 1, 2 and 12, all inside the first 16). A
+# second agent that has the trunk's other columns but genuinely lacks
+# the vlansEnabled instance is the only way to observe the fetch fail.
+NOVLANS_CONTENT='1.3.6.1.2.1.1.1.0|4|no-vlansenabled test agent
+1.3.6.1.2.1.2.2.1.2.17|4|TenGigabitEthernet1/1/1
+1.3.6.1.4.1.9.9.46.1.6.1.1.5.17|2|99
+1.3.6.1.4.1.9.9.46.1.6.1.1.14.17|2|1'
+SIDE="$(start_side_agent novlansenabled "$NOVLANS_CONTENT")"
+if [[ -n "$SIDE" ]]; then
+    SIDE_PID="${SIDE% *}"
+    SIDE_PORT="${SIDE#* }"
+    NOVLANS_OUT="$WORK_DIR/04-trunk-configuration.novlans.out"
+    NOVLANS_ERR="$WORK_DIR/04-trunk-configuration.novlans.err"
+    "$UC_DIR/04-trunk-configuration.sh" "127.0.0.1:${SIDE_PORT}" "$CREDS" \
+        >"$NOVLANS_OUT" 2>"$NOVLANS_ERR"
+    if [[ "$(field "$NOVLANS_OUT" 1 17 6 2>/dev/null)" == "FETCH-FAILED" ]]; then
+        pass "04-trunk-configuration.sh prints FETCH-FAILED, not a blank list, when vlanTrunkPortVlansEnabled is genuinely missing"
+    else
+        fail "04-trunk-configuration.sh printed a blank/wrong allowed-VLAN list instead of FETCH-FAILED: $(field "$NOVLANS_OUT" 1 17 6 2>/dev/null)"
+    fi
+    if grep -q "trunk-configuration: fetching" "$NOVLANS_ERR"; then
+        pass "04-trunk-configuration.sh diagnoses the failed bitmap fetch on stderr"
+    else
+        fail "04-trunk-configuration.sh gave no stderr diagnosis for the failed bitmap fetch"
+    fi
+    stop_side_agent "$SIDE_PID"
+else
+    skip "vlansEnabled fetch-failure check for 04-trunk-configuration: could not start a second, minimal offline agent ($SNMPSIM_BIN missing, or its port never answered)"
 fi
 
 # ---------------------------------------------------------------------------
@@ -344,8 +477,104 @@ else
     fail "06-neighbor-discovery: CDP/LLDP disagree on ifIndex 19's neighbour: cdp=$CDP_19 lldp=$LLDP_19"
 fi
 
+echo "=== 06-neighbor-discovery: lldpLocPortDesc, a source neither CDP nor the BRIDGE-MIB translation touches, names the same interfaces ==="
+# lldpLocPortDesc is cited (reference/oids.csv) and present in the
+# fixture but unused by any recipe. It is indexed by lldpLocPortNum
+# (the local bridge port number) directly, and LLDP-MIB's own
+# DESCRIPTION says it "equals ifDescr when the agent supports RFC
+# 2863" -- so it names an interface without going through
+# dot1dBasePortIfIndex at all, a genuinely separate route from both the
+# CDP path (which never translates) and the LLDP path this directory's
+# own recipe uses (which does).
+LLDP_DESC_117="$(snmpget -v2c -c public -t 2 -r 2 -Oqv "$AGENT" 1.0.8802.1.1.2.1.3.7.1.4.117 2>/dev/null | tr -d '"')"
+if [[ "$LLDP_DESC_117" == "TenGigabitEthernet1/1/1" ]]; then
+    pass "lldpLocPortDesc.117 names TenGigabitEthernet1/1/1, matching ifIndex 17's ifDescr from IF-MIB"
+else
+    fail "lldpLocPortDesc.117 is wrong or missing: got '$LLDP_DESC_117'"
+fi
+LLDP_DESC_119="$(snmpget -v2c -c public -t 2 -r 2 -Oqv "$AGENT" 1.0.8802.1.1.2.1.3.7.1.4.119 2>/dev/null | tr -d '"')"
+if [[ "$LLDP_DESC_119" == "TenGigabitEthernet2/1/1" ]]; then
+    pass "lldpLocPortDesc.119 names TenGigabitEthernet2/1/1, matching ifIndex 19's ifDescr from IF-MIB"
+else
+    fail "lldpLocPortDesc.119 is wrong or missing: got '$LLDP_DESC_119'"
+fi
+
 # ---------------------------------------------------------------------------
-# 8. Citation check: every OID used by this directory is cited.
+# 8. decision 59: a walk stays inside its own subtree.
+# ---------------------------------------------------------------------------
+#
+# None of the six recipes above walks a column that reaches the very
+# end of the agent's whole tree, so none of them can show the
+# strict-descendant guard in _lib.sh's uc_walk_column doing anything --
+# deleting it leaves this suite green. Exercising uc_walk_column
+# directly, at its own seam, against two subtrees the six recipes never
+# touch closes that gap: a subtree cited in reference/oids.csv but
+# wholly unpopulated by this fixture (Q-BRIDGE-MIB's
+# dot1qVlanStaticName; see recipe 3), and the lexicographically last
+# populated column in the whole fixture (CISCO-STACKWISE-MIB's
+# cswSwitchMacAddress), which runs a walk off the true end of the
+# agent's tree, where net-snmp fabricates a trailing row repeating the
+# last real OID beside its own end-of-view text.
+
+echo "=== decision 59: uc_walk_column stays inside its own subtree, including at the very end of the agent's tree ==="
+(
+    set -uo pipefail
+    # This subshell would otherwise inherit the outer script's own
+    # `trap ... EXIT` (which removes the whole $WORK_DIR) and compose
+    # onto it: lib/snmp_common.sh chains its credentials-cleanup trap
+    # onto whatever EXIT trap is already set (decision 66), so without
+    # clearing it here, this subshell's own exit would delete
+    # $WORK_DIR itself, taking every file this test still needs with it.
+    trap - EXIT
+    # shellcheck source=/dev/null
+    . "$REPO_ROOT/lib/snmp_common.sh"
+    # shellcheck source=/dev/null
+    . "$UC_DIR/_lib.sh"
+    snmp_load_credentials "$CREDS" || exit 1
+    snmp_build_args || exit 1
+
+    empty_count="$(uc_walk_column "1.3.6.1.2.1.17.7.1.4.3.1.1" | wc -l | tr -d ' ')"
+    printf 'EMPTY=%s\n' "$empty_count"
+
+    last_count="$(uc_walk_column "1.3.6.1.4.1.9.9.500.1.2.1.1.7" | wc -l | tr -d ' ')"
+    printf 'LAST=%s\n' "$last_count"
+) >"$WORK_DIR/decision59.out" 2>"$WORK_DIR/decision59.err"
+
+if [[ "$(grep -o 'EMPTY=[0-9]*' "$WORK_DIR/decision59.out")" == "EMPTY=0" ]]; then
+    pass "uc_walk_column of an entirely unpopulated but cited subtree (Q-BRIDGE-MIB::dot1qVlanStaticName) returns 0 rows"
+else
+    fail "uc_walk_column of an unpopulated subtree did not return 0 rows: $(cat "$WORK_DIR/decision59.out") $(cat "$WORK_DIR/decision59.err")"
+fi
+if [[ "$(grep -o 'LAST=[0-9]*' "$WORK_DIR/decision59.out")" == "LAST=2" ]]; then
+    pass "uc_walk_column of the lexicographically last populated column (cswSwitchMacAddress) returns exactly its 2 real rows, not a 3rd fabricated end-of-view row"
+else
+    fail "uc_walk_column of the last populated column returned the wrong row count: $(cat "$WORK_DIR/decision59.out") $(cat "$WORK_DIR/decision59.err")"
+fi
+
+# ---------------------------------------------------------------------------
+# 9. decision 66: no recipe leaves its credentials directory behind.
+# ---------------------------------------------------------------------------
+
+echo "=== decision 66: no recipe leaves its credentials directory behind on a clean exit (TMPDIR redirected) ==="
+for recipe_sh in "$UC_DIR"/0[1-6]-*.sh; do
+    recipe_name="$(basename "$recipe_sh" .sh)"
+    CRED_TMPDIR="$WORK_DIR/decision66-$recipe_name"
+    mkdir -p "$CRED_TMPDIR"
+    if TMPDIR="$CRED_TMPDIR" "$recipe_sh" "$AGENT" "$CREDS" \
+        >"$WORK_DIR/decision66-$recipe_name.out" 2>"$WORK_DIR/decision66-$recipe_name.err"; then
+        LEFTOVER="$(find "$CRED_TMPDIR" -mindepth 1 2>/dev/null)"
+        if [[ -z "$LEFTOVER" ]]; then
+            pass "$recipe_name.sh leaves nothing in TMPDIR after a clean exit (no snmp.conf, no credentials directory)"
+        else
+            fail "$recipe_name.sh left files behind in TMPDIR after exit: $LEFTOVER"
+        fi
+    else
+        fail "$recipe_name.sh did not exit cleanly for the decision-66 credentials-cleanup check: $(cat "$WORK_DIR/decision66-$recipe_name.err")"
+    fi
+done
+
+# ---------------------------------------------------------------------------
+# 10. Citation check: every OID used by this directory is cited.
 # ---------------------------------------------------------------------------
 
 echo "=== every OID in use-cases/interfaces/ is cited in reference/oids.csv ==="

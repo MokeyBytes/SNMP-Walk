@@ -67,17 +67,42 @@ dynamic_status_label() {
 # uc_get_vlans_enabled_list OID
 #   OID: the exact instance OID of a vlanTrunkPortVlansEnabled row.
 #   Prints the comma-separated, ascending list of VLAN IDs the bitmap
-#   marks enabled. net-snmp wraps this 128-octet value across eight
-#   16-octet lines under -Oqnet; there is exactly one value on this
-#   line and every continuation, so joining all of them here (unlike a
-#   general-purpose OID scan) cannot fabricate anything.
+#   marks enabled, or the literal marker FETCH-FAILED, on its own
+#   stdout, with a diagnosis on stderr, if the GET did not return a
+#   complete 128-octet bitmap. net-snmp wraps this 128-octet value
+#   across eight 16-octet lines under -Oqnet; there is exactly one
+#   value on this line and every continuation, so joining all of them
+#   here (unlike a general-purpose OID scan) cannot fabricate anything
+#   -- but a timeout, a denied request, or any other transport failure
+#   must not read as "a trunk allowing no VLANs": that is a diagnosis
+#   dropped, not just a secret (decision 57's own class of failure).
+#   Checks the exit status and the octet count explicitly rather than
+#   trusting that a non-empty result means a complete one.
 uc_get_vlans_enabled_list() {
-    local oid="$1" raw tok dec bit mask byte_idx=0 vlan vlan_list=""
+    local oid="$1" raw tok dec bit mask byte_idx=0 vlan vlan_list="" status tmp_err err_text octets=0
+    tmp_err="$(mktemp "${TMPDIR:-/tmp}/uc_vlans_enabled.XXXXXX" 2>/dev/null)"
     raw="$(MIBS="" snmpget "${SNMP_ARGS[@]}" -t "${UC_TIMEOUT:-2}" -r "${UC_RETRIES:-2}" \
-        -Oqnet "$AGENT" "$oid" 2>/dev/null)"
+        -Oqnet "$AGENT" "$oid" 2>"$tmp_err")"
+    status=$?
+    err_text="$(cat "$tmp_err" 2>/dev/null)"
+    rm -f "$tmp_err"
+    if [[ "$status" -ne 0 ]]; then
+        echo "trunk-configuration: fetching $oid failed: $(snmp_explain_error "$(snmp_translate_error "${err_text:-$raw}")")" >&2
+        printf 'FETCH-FAILED'
+        return 1
+    fi
+    case "$raw" in
+        *\"*) ;;
+        *)
+            echo "trunk-configuration: fetching $oid returned no bitmap: ${raw:-empty output}" >&2
+            printf 'FETCH-FAILED'
+            return 1
+            ;;
+    esac
     raw="${raw#*\"}"
     raw="${raw%\"}"
     for tok in $raw; do
+        octets=$((octets + 1))
         dec=$((16#$tok))
         for bit in 0 1 2 3 4 5 6 7; do
             mask=$((0x80 >> bit))
@@ -92,11 +117,16 @@ uc_get_vlans_enabled_list() {
         done
         byte_idx=$((byte_idx + 1))
     done
+    if [[ "$octets" -ne 128 ]]; then
+        echo "trunk-configuration: $oid returned $octets octet(s), not the 128 CISCO-VTP-MIB's own DESCRIPTION defines; printing FETCH-FAILED rather than a truncated list" >&2
+        printf 'FETCH-FAILED'
+        return 1
+    fi
     printf '%s' "$vlan_list"
 }
 
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/trunk-configuration.XXXXXX")"
-trap 'rm -rf "$WORK_DIR"' EXIT
+trap 'rm -rf "$WORK_DIR"; snmp_cleanup_credentials' EXIT
 
 uc_walk_column "$OID_IF_DESCR" >"$WORK_DIR/descr"
 uc_walk_column "$OID_TRUNK_DYNAMIC_STATUS" >"$WORK_DIR/dynamic_status"

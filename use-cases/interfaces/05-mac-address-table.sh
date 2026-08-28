@@ -87,7 +87,7 @@ mac_from_index_suffix() {
 }
 
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/mac-address-table.XXXXXX")"
-trap 'rm -rf "$WORK_DIR"' EXIT
+trap 'rm -rf "$WORK_DIR"; snmp_cleanup_credentials' EXIT
 
 uc_walk_column "$OID_IF_DESCR" >"$WORK_DIR/descr"
 uc_walk_column "$OID_DOT1D_BASE_PORT_IF_INDEX" >"$WORK_DIR/base_port_ifindex"

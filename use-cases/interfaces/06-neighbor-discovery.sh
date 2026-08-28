@@ -63,7 +63,7 @@ OID_LLDP_REM_PORT_ID="1.0.8802.1.1.2.1.4.1.1.7"
 OID_LLDP_REM_SYS_NAME="1.0.8802.1.1.2.1.4.1.1.9"
 
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/neighbor-discovery.XXXXXX")"
-trap 'rm -rf "$WORK_DIR"' EXIT
+trap 'rm -rf "$WORK_DIR"; snmp_cleanup_credentials' EXIT
 
 uc_walk_column "$OID_IF_DESCR" >"$WORK_DIR/descr"
 uc_walk_column "$OID_DOT1D_BASE_PORT_IF_INDEX" >"$WORK_DIR/base_port_ifindex"
@@ -120,4 +120,9 @@ printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
                 "lldp" "${if_index:-unmapped}" "$descr" "$sys_name" "$chassis_id" "$port_id" ""
         done <"$WORK_DIR/lldp_sys_name"
     fi
-} | sort -t $'\t' -k1,1 -k2,2n
+} | sort -s -t $'\t' -k1,1 -k2,2n
+# -s (stable): when two neighbours share a port, cdpCacheDeviceIndex is
+# ordinary in the field and both rows tie on protocol+ifIndex. Without
+# -s, sort falls back to comparing the rest of the line, which is not
+# the same order the Python counterpart's stable sort on
+# (protocol, int(ifIndex)) produces.

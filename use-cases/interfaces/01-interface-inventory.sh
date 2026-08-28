@@ -56,7 +56,7 @@ status_label() {
 }
 
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/interface-inventory.XXXXXX")"
-trap 'rm -rf "$WORK_DIR"' EXIT
+trap 'rm -rf "$WORK_DIR"; snmp_cleanup_credentials' EXIT
 
 uc_walk_column "$OID_IF_DESCR" >"$WORK_DIR/descr"
 uc_walk_column "$OID_IF_NAME" >"$WORK_DIR/name"

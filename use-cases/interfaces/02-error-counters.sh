@@ -44,7 +44,7 @@ OID_IF_OUT_DISCARDS="1.3.6.1.2.1.2.2.1.19"
 OID_DOT3_STATS_FCS_ERRORS="1.3.6.1.2.1.10.7.2.1.3"
 
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/error-counters.XXXXXX")"
-trap 'rm -rf "$WORK_DIR"' EXIT
+trap 'rm -rf "$WORK_DIR"; snmp_cleanup_credentials' EXIT
 
 uc_walk_column "$OID_IF_DESCR" >"$WORK_DIR/descr"
 uc_walk_column "$OID_IF_IN_ERRORS" >"$WORK_DIR/in_errors"

@@ -66,7 +66,7 @@ port_status_label() {
 }
 
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/vlan-membership.XXXXXX")"
-trap 'rm -rf "$WORK_DIR"' EXIT
+trap 'rm -rf "$WORK_DIR"; snmp_cleanup_credentials' EXIT
 
 uc_walk_column "$OID_IF_DESCR" >"$WORK_DIR/descr"
 uc_walk_column "$OID_VM_VLAN_TYPE" >"$WORK_DIR/vlan_type"
