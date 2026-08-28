@@ -262,20 +262,36 @@ for if_index in PHYSICAL_IF_INDEXES:
 # ---------------------------------------------------------------------------
 # BRIDGE-MIB: bridge port <-> ifIndex, and a handful of learned MACs
 # ---------------------------------------------------------------------------
-# Deliberately offset from ifIndex (bridgePort = 100 + ifIndex) so a script
-# that assumes the two are equal breaks against this fixture instead of
-# quietly working by coincidence.
+# Deliberately irregular: bridge ports are assigned in the order each
+# member's local ports registered with the bridge, not by ifIndex, and
+# member 2 registered before member 1 in this boot. Te1/1/1 and Te2/1/1
+# (the two uplinks carrying a live neighbour, below) keep the ifIndex+100
+# numbering from an earlier fixture revision; the secondary uplinks and the
+# port-channel were bridge-ported afterwards, in a separate block, once
+# their LACP bundle came up. No single additive constant recovers ifIndex
+# from bridge port across the whole table, unlike a fixture that offsets
+# every row by the same amount, which a script could reproduce with
+# arithmetic instead of walking dot1dBasePortIfIndex.
+BRIDGE_PORT_OF_IFINDEX: dict[int, int] = {}
+for offset, if_index in enumerate(GI_PORTS_SW2):
+    BRIDGE_PORT_OF_IFINDEX[if_index] = 101 + offset
+for offset, if_index in enumerate(GI_PORTS_SW1):
+    BRIDGE_PORT_OF_IFINDEX[if_index] = 109 + offset
+BRIDGE_PORT_OF_IFINDEX[17] = 117  # Te1/1/1
+BRIDGE_PORT_OF_IFINDEX[19] = 119  # Te2/1/1
+BRIDGE_PORT_OF_IFINDEX[18] = 217  # Te1/1/2
+BRIDGE_PORT_OF_IFINDEX[20] = 218  # Te2/1/2
+BRIDGE_PORT_OF_IFINDEX[PO1] = 301
 
 BRIDGE_PORT_IF_INDEXES = PHYSICAL_IF_INDEXES + [PO1]
 for if_index in BRIDGE_PORT_IF_INDEXES:
-    bridge_port = 100 + if_index
-    rec("BRIDGE-MIB", "dot1dBasePortIfIndex", bridge_port, "2", if_index)
+    rec("BRIDGE-MIB", "dot1dBasePortIfIndex", BRIDGE_PORT_OF_IFINDEX[if_index], "2", if_index)
 
 FDB_ENTRIES = [
-    ("aa:bb:cc:00:00:01", 101, 3),  # learned on Gi1/0/1
-    ("aa:bb:cc:00:00:02", 105, 3),  # learned on Gi1/0/5
-    ("aa:bb:cc:00:00:03", 109, 3),  # learned on Gi2/0/1
-    ("aa:bb:cc:00:00:04", 117, 3),  # learned via the Te1/1/1 uplink
+    ("aa:bb:cc:00:00:01", BRIDGE_PORT_OF_IFINDEX[1], 3),  # learned on Gi1/0/1
+    ("aa:bb:cc:00:00:02", BRIDGE_PORT_OF_IFINDEX[5], 3),  # learned on Gi1/0/5
+    ("aa:bb:cc:00:00:03", BRIDGE_PORT_OF_IFINDEX[9], 3),  # learned on Gi2/0/1
+    ("aa:bb:cc:00:00:04", BRIDGE_PORT_OF_IFINDEX[17], 3),  # learned via the Te1/1/1 uplink
     ("00:1a:6d:aa:bb:00", 0, 4),  # self: the switch's own base MAC
 ]
 for mac, bridge_port, status in FDB_ENTRIES:
@@ -726,43 +742,59 @@ rec("CISCO-ENTITY-FRU-CONTROL-MIB", "cefcModuleOperStatus", module2.index, "2", 
 # ---------------------------------------------------------------------------
 # POWER-ETHERNET-MIB + CISCO-POWER-ETHERNET-EXT-MIB
 # ---------------------------------------------------------------------------
-# group = stack member number; port = 1-based position among that
-# member's Gi (PoE-capable) ports. Documented as an empirical, not
-# specified, correspondence — see docs/08-the-offline-lab.md.
+# group = stack member number; port = a PSE-group-local port number that
+# does NOT track physical position (below). The two groups are also
+# different sizes: member 1's PSE group has no row for Gi1/0/3 (the same
+# port already carrying the planted duplex mismatch — a module fault
+# plausibly costs a port both), and member 2's has no rows for Gi2/0/7 or
+# Gi2/0/8. Documented as an empirical, not specified, correspondence — see
+# docs/08-the-offline-lab.md. Neither the group size nor a fixed offset
+# recovers ifIndex from (group, port); only cpeExtPsePortEntPhyIndex ->
+# entAliasMappingIdentifier does.
 
-POE_DELIVERING, POE_SEARCHING, POE_DISABLED = 3, 2, 1
+POE_DELIVERING, POE_SEARCHING = 3, 2
 POE_LOW_PRIORITY = 3
-POE_ADMIN_ENABLED, POE_ADMIN_DISABLED = TRUE, FALSE
+POE_ADMIN_ENABLED = TRUE
 
 # port -> (admin, detection, allocated_mw, consumption_mw)
 POE_PROFILE_SW1 = {
     1: (POE_ADMIN_ENABLED, POE_DELIVERING, 15400, 8200),
     2: (POE_ADMIN_ENABLED, POE_DELIVERING, 4500, 3900),
     3: (POE_ADMIN_ENABLED, POE_SEARCHING, 0, 0),
-    4: (POE_ADMIN_ENABLED, POE_SEARCHING, 0, 0),
-    5: (POE_ADMIN_ENABLED, POE_DELIVERING, 30000, 25700),
-    6: (POE_ADMIN_ENABLED, POE_SEARCHING, 0, 0),
-    7: (POE_ADMIN_ENABLED, POE_DELIVERING, 7000, 6100),
-    8: (POE_ADMIN_ENABLED, POE_SEARCHING, 0, 0),  # unused, cabled
-}
-POE_PROFILE_SW2 = {
-    1: (POE_ADMIN_ENABLED, POE_DELIVERING, 15400, 8100),
-    2: (POE_ADMIN_ENABLED, POE_DELIVERING, 4500, 3800),
-    3: (POE_ADMIN_ENABLED, POE_SEARCHING, 0, 0),
-    4: (POE_ADMIN_ENABLED, POE_DELIVERING, 7000, 5900),
+    4: (POE_ADMIN_ENABLED, POE_DELIVERING, 30000, 25700),
     5: (POE_ADMIN_ENABLED, POE_SEARCHING, 0, 0),
-    6: (POE_ADMIN_ENABLED, POE_DELIVERING, 4500, 4000),
-    7: (POE_ADMIN_ENABLED, POE_SEARCHING, 0, 0),
-    8: (POE_ADMIN_DISABLED, POE_DISABLED, 0, 0),  # administratively shut down
+    6: (POE_ADMIN_ENABLED, POE_DELIVERING, 7000, 6100),
+    7: (POE_ADMIN_ENABLED, POE_SEARCHING, 0, 0),  # unused, cabled
 }
+# PSE-group-local port -> ifIndex. Skips Gi1/0/3 (no PoE hardware on that
+# port); every other port keeps its physical order, so port 1 stays ifIndex
+# 1 but every later port is one ahead of what (group-1)*8+port would guess.
+POE_IFINDEX_SW1 = {1: 1, 2: 2, 3: 4, 4: 5, 5: 6, 6: 7, 7: 8}
 
-for group, profile, base_ports in ((1, POE_PROFILE_SW1, GI_PORTS_SW1), (2, POE_PROFILE_SW2, GI_PORTS_SW2)):
+POE_PROFILE_SW2 = {
+    1: (POE_ADMIN_ENABLED, POE_DELIVERING, 4500, 3800),
+    2: (POE_ADMIN_ENABLED, POE_DELIVERING, 15400, 8100),
+    3: (POE_ADMIN_ENABLED, POE_DELIVERING, 7000, 5900),
+    4: (POE_ADMIN_ENABLED, POE_SEARCHING, 0, 0),
+    5: (POE_ADMIN_ENABLED, POE_DELIVERING, 4500, 4000),
+    6: (POE_ADMIN_ENABLED, POE_SEARCHING, 0, 0),
+}
+# PSE-group-local port -> ifIndex. Six ports, not eight (Gi2/0/7 and
+# Gi2/0/8 have no PoE hardware), and ports 1/2 and 3/4 and 5/6 are swapped
+# against physical order, so no port in this group sits where
+# (group-1)*8+port would place it.
+POE_IFINDEX_SW2 = {1: 10, 2: 9, 3: 12, 4: 11, 5: 14, 6: 13}
+
+for group, profile, poe_ifindex in (
+    (1, POE_PROFILE_SW1, POE_IFINDEX_SW1),
+    (2, POE_PROFILE_SW2, POE_IFINDEX_SW2),
+):
     for port, (admin, detection, allocated, consumption) in profile.items():
         idx = f"{group}.{port}"
         rec("POWER-ETHERNET-MIB", "pethPsePortAdminEnable", idx, "2", admin)
         rec("POWER-ETHERNET-MIB", "pethPsePortDetectionStatus", idx, "2", detection)
         rec("POWER-ETHERNET-MIB", "pethPsePortPowerPriority", idx, "2", POE_LOW_PRIORITY)
-        entity_index = PORT_ENTITY_INDEX[base_ports[port - 1]]
+        entity_index = PORT_ENTITY_INDEX[poe_ifindex[port]]
         rec("CISCO-POWER-ETHERNET-EXT-MIB", "cpeExtPsePortPwrAllocated", idx, "66", allocated)
         rec("CISCO-POWER-ETHERNET-EXT-MIB", "cpeExtPsePortPwrConsumption", idx, "66", consumption)
         rec("CISCO-POWER-ETHERNET-EXT-MIB", "cpeExtPsePortEntPhyIndex", idx, "2", entity_index)
@@ -792,7 +824,8 @@ for if_index, (enabled, max_secure, current) in PORT_SECURITY.items():
     rec("CISCO-PORT-SECURITY-MIB", "cpsIfCurrentSecureMacAddrCount", if_index, "2", current)
 
 # ---------------------------------------------------------------------------
-# CISCO-CDP-MIB and LLDP-MIB: neighbours on the two primary uplinks
+# CISCO-CDP-MIB and LLDP-MIB: neighbours on the two primary uplinks, plus
+# one CDP-only neighbour
 # ---------------------------------------------------------------------------
 # CDP is indexed directly by ifIndex; LLDP's local port number equals the
 # bridge port (dot1dBasePort), not ifIndex — two different join keys for
@@ -805,6 +838,7 @@ NEIGHBOURS = {
         "device_port": "TenGigabitEthernet1/1/3",
         "platform": "cisco WS-C9500-24Y4C",
         "ip": "10.0.0.1",
+        "protocols": ("cdp", "lldp"),
     },
     2: {  # switch 2, Te2/1/1 (ifIndex 19)
         "if_index": 19,
@@ -812,6 +846,19 @@ NEIGHBOURS = {
         "device_port": "TenGigabitEthernet1/1/4",
         "platform": "cisco WS-C9500-24Y4C",
         "ip": "10.0.0.2",
+        "protocols": ("cdp", "lldp"),
+    },
+    3: {  # switch 1, Te1/1/2 (ifIndex 18): an older aggregation switch
+        # that never speaks LLDP, only CDP. Every other neighbour in this
+        # fixture answers both protocols, which would let a script skip
+        # CDP entirely and never notice; this one exercises the CDP-only
+        # branch for real.
+        "if_index": 18,
+        "device_id": "legacy-agg1.example.invalid",
+        "device_port": "FastEthernet0/1",
+        "platform": "cisco WS-C2960X-24TS-L",
+        "ip": "10.0.0.9",
+        "protocols": ("cdp",),
     },
 }
 
@@ -828,7 +875,14 @@ for member, neighbour in NEIGHBOURS.items():
     rec("CISCO-CDP-MIB", "cdpCachePlatform", idx, "4", neighbour["platform"])
     rec("CISCO-CDP-MIB", "cdpCacheCapabilities", idx, "4x", "00000028")  # switching + IGMP snooping
 
-    local_port_num = 100 + if_index  # == dot1dBasePort for this port
+    if "lldp" not in neighbour["protocols"]:
+        # A CDP-only neighbour (see NEIGHBOURS above): no lldpLocPortTable
+        # or lldpRemTable rows for this local port at all, so a script
+        # relying on LLDP alone finds nothing here and only the CDP walk
+        # above recovers this neighbour.
+        continue
+
+    local_port_num = BRIDGE_PORT_OF_IFINDEX[if_index]  # == dot1dBasePort for this port
     local_name = IF_META[if_index][1]
     # lldpLocPortNum is not-accessible (see NOT_ACCESSIBLE): it is this
     # table's index, recoverable only by decoding the instance OID.
@@ -940,12 +994,12 @@ def assert_referential_integrity() -> None:
     for neighbour in NEIGHBOURS.values():
         require_if_index(neighbour["if_index"], "NEIGHBOURS")
 
-    for group, profile, base_ports in (
-        (1, POE_PROFILE_SW1, GI_PORTS_SW1),
-        (2, POE_PROFILE_SW2, GI_PORTS_SW2),
+    for group, profile, poe_ifindex in (
+        (1, POE_PROFILE_SW1, POE_IFINDEX_SW1),
+        (2, POE_PROFILE_SW2, POE_IFINDEX_SW2),
     ):
         for port in profile:
-            if_index = base_ports[port - 1]
+            if_index = poe_ifindex[port]
             require_if_index(if_index, f"POE_PROFILE_SW{group}")
             require_entity_index(
                 PORT_ENTITY_INDEX[if_index], f"POE_PROFILE_SW{group}"
