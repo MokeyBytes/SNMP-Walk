@@ -10,6 +10,7 @@
 
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WORK_DIR="${1:?usage: as-ci.sh WORK_DIR}"
 
 # lab/lab.sh builds its own venv with plain "python3", which on RHEL 8
@@ -39,5 +40,14 @@ python3 --version
 shellcheck --version | head -2
 ruff --version
 git --version
+
+# P2 (this slice's review round): docs/09-installing-on-rhel.md publishes
+# per-release facts -- net-snmp versions, stock python3/pip, the -a/-x
+# algorithm lists, pinned package versions -- as transcription, protected
+# by nothing. Every one of them checkable from inside this image is
+# checked against this image, the same way tests/test_mibs.sh already
+# checks that document's MIB-file count.
+echo "=== verifying docs/09-installing-on-rhel.md's own facts against this image ==="
+bash "$SCRIPT_DIR/verify-install-doc.sh" "$WORK_DIR"
 
 make check
