@@ -109,6 +109,7 @@ LAB_PORT=11165 run_shell_suite "test_use_cases_system.sh" "$SCRIPT_DIR/test_use_
 # Suites with no lab dependency at all.
 run_shell_suite "test_docs_core.sh"   "$SCRIPT_DIR/test_docs_core.sh"
 run_shell_suite "test_docs_switch.sh" "$SCRIPT_DIR/test_docs_switch.sh"
+run_shell_suite "test_docs_install.sh" "$SCRIPT_DIR/test_docs_install.sh"
 run_shell_suite "test_lint.sh"        "$SCRIPT_DIR/test_lint.sh"
 # Runs a whole second, nested copy of this script and interrupts it
 # (decision-log finding A6); placed after every suite above that manages
