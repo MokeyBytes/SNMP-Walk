@@ -16,7 +16,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from tests._scan_scope import scan_scope
+from tests._scan_scope import GIT_MODE_DESCRIPTION, WALK_MODE_DESCRIPTION, scan_scope
 
 
 def _write(path: Path, content: str = "") -> None:
@@ -60,7 +60,13 @@ class GitModeTests(unittest.TestCase):
 
             mode, files = scan_scope(root)
 
-            self.assertIn("git", mode.lower())
+            # Not assertIn("git", mode.lower()): WALK_MODE_DESCRIPTION
+            # also contains the substring "git" ("not a git work tree"),
+            # so that assertion is satisfied even by a mutation that
+            # deletes git mode outright and always falls back to the walk
+            # (the exact shape of finding S6, reappearing in the fix for
+            # it -- see decisions.md, "review round 1" finding A10).
+            self.assertEqual(mode, GIT_MODE_DESCRIPTION)
             self.assertEqual(
                 sorted(f.relative_to(root) for f in files),
                 [Path("README.md"), Path("notes.txt")],
@@ -80,14 +86,14 @@ class GitModeTests(unittest.TestCase):
             self.assertNotIn(Path("scratch/notes.md"), relatives)
             self.assertIn(Path("README.md"), relatives)
 
-    def test_pathspec_narrows_the_git_listing(self):
+    def test_suffix_narrows_the_git_listing(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             _write(root / "README.md", "# hi\n")
             _write(root / "notes.txt", "hi\n")
             _init_and_commit(root)
 
-            _, files = scan_scope(root, "*.md")
+            _, files = scan_scope(root, ".md")
 
             self.assertEqual(
                 sorted(f.relative_to(root) for f in files), [Path("README.md")]
@@ -104,14 +110,28 @@ class WalkFallbackTests(unittest.TestCase):
 
             mode, files = scan_scope(root)
 
-            self.assertIn("walk", mode.lower())
-            # The walk fallback yields every path rglob() finds, files and
-            # directories alike (matching check_oid_citations.py's own
-            # pre-extraction behaviour): a caller that cares filters
-            # is_file() itself, downstream.
+            self.assertEqual(mode, WALK_MODE_DESCRIPTION)
             relatives = {f.relative_to(root) for f in files}
             self.assertIn(Path("a.txt"), relatives)
             self.assertIn(Path("sub/b.txt"), relatives)
+
+    def test_walk_fallback_returns_files_only_not_directories(self):
+        # Git mode can never return a directory (git ls-files only ever
+        # names files); the walk fallback used to return whatever rglob()
+        # found, files and directories alike, pushing the is_file() filter
+        # onto every caller. check_links.py never added that filter, so a
+        # directory that happened to be named "*.md" crashed it on
+        # read_text(). Both modes now return the same kind of thing.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write(root / "a.txt", "hi\n")
+            (root / "empty-dir.txt").mkdir()
+
+            _, files = scan_scope(root)
+
+            relatives = {f.relative_to(root) for f in files}
+            self.assertIn(Path("a.txt"), relatives)
+            self.assertNotIn(Path("empty-dir.txt"), relatives)
 
     def test_walk_fallback_skips_the_git_directory(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -128,13 +148,34 @@ class WalkFallbackTests(unittest.TestCase):
             self.assertNotIn(Path(".git/HEAD"), relatives)
             self.assertIn(Path("a.txt"), relatives)
 
-    def test_pathspec_narrows_the_walk_fallback(self):
+    def test_walk_fallback_prunes_known_ignorable_directories(self):
+        # decision 97: the fallback fires precisely where a real working
+        # copy exists (a dubious-ownership refusal, a worktree whose .git
+        # file points outside a container mount), and a real working copy
+        # has a virtualenv. Without pruning these, the fallback hands a
+        # linter hundreds of vendored files it does not own.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write(root / "real.py", "x = 1\n")
+            _write(root / ".venv" / "lib" / "vendored.py", "y = 2\n")
+            _write(root / "lab" / ".venv" / "lib" / "vendored.py", "z = 3\n")
+            _write(root / "mibs" / "downloaded" / "SOME-MIB.my", "-- fetched\n")
+
+            _, files = scan_scope(root)
+
+            relatives = {f.relative_to(root) for f in files}
+            self.assertIn(Path("real.py"), relatives)
+            self.assertNotIn(Path(".venv/lib/vendored.py"), relatives)
+            self.assertNotIn(Path("lab/.venv/lib/vendored.py"), relatives)
+            self.assertNotIn(Path("mibs/downloaded/SOME-MIB.my"), relatives)
+
+    def test_suffix_narrows_the_walk_fallback(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             _write(root / "README.md", "# hi\n")
             _write(root / "notes.txt", "hi\n")
 
-            _, files = scan_scope(root, "*.md")
+            _, files = scan_scope(root, ".md")
 
             self.assertEqual(
                 sorted(f.relative_to(root) for f in files), [Path("README.md")]
