@@ -164,6 +164,67 @@ SNMP_COMMUNITY=public
 EOF
 chmod 600 "$CREDS"
 
+# ---------------------------------------------------------------------------
+# decision 80: one calling convention, CREDENTIALS_FILE AGENT, across every
+# entry point in the repository. Before this slice, three conventions
+# existed for the same pair: scripts/port-audit.* already took them fused
+# this way, scripts/inventory-audit.* took CREDENTIALS_FILE [HOST] [PORT],
+# and every use-cases/ recipe took the reverse order, AGENT
+# CREDENTIALS_FILE. Every golden-file suite (this one included) passed
+# regardless, because each one called its own scripts however those
+# scripts wanted, so nothing cross-checked the pair. This is that
+# cross-check: the same two-argument vector, CREDS then AGENT, handed to
+# all sixteen entry points -- the four scripts/ tools and all twelve
+# use-cases/ recipe pairs -- asserting every one of them accepts it.
+# Written first and watched red across scripts/inventory-audit.{sh,py} and
+# every use-cases/ recipe before their argument order was fixed to match.
+# ---------------------------------------------------------------------------
+
+echo "=== decision 80: every entry point accepts the same CREDENTIALS_FILE AGENT argument vector ==="
+
+_entry_point_check() {
+    local desc="$1"
+    shift
+    local err="$WORK_DIR/entrypoint.err"
+    if "$@" >/dev/null 2>"$err"; then
+        pass "$desc accepts 'CREDENTIALS_FILE AGENT'"
+    else
+        fail "$desc rejected 'CREDENTIALS_FILE AGENT' (exit $?): $(cat "$err")"
+    fi
+}
+
+_entry_point_check "scripts/port-audit.sh" "$BASH_AUDIT" "$CREDS" "$AGENT"
+_entry_point_check "scripts/port-audit.py" python3 "$PY_AUDIT" "$CREDS" "$AGENT"
+_entry_point_check "scripts/inventory-audit.sh" \
+    "$REPO_ROOT/scripts/inventory-audit.sh" "$CREDS" "$AGENT"
+_entry_point_check "scripts/inventory-audit.py" \
+    python3 "$REPO_ROOT/scripts/inventory-audit.py" "$CREDS" "$AGENT" --backend subprocess
+
+for uc_subdir in interfaces system; do
+    for recipe_sh in "$REPO_ROOT/use-cases/$uc_subdir"/0[1-6]-*.sh; do
+        recipe_name="$(basename "$recipe_sh" .sh)"
+        recipe_py="$REPO_ROOT/use-cases/$uc_subdir/$recipe_name.py"
+        _entry_point_check "use-cases/$uc_subdir/$recipe_name.sh" "$recipe_sh" "$CREDS" "$AGENT"
+        _entry_point_check "use-cases/$uc_subdir/$recipe_name.py" python3 "$recipe_py" "$CREDS" "$AGENT"
+    done
+done
+
+echo "=== decision 80: a transposed argument vector is refused, naming the transposition ==="
+# The malformed/transposed case the same decision requires: an agent
+# string passed where CREDENTIALS_FILE belongs must be refused as a
+# transposition, not reported as a missing credentials file.
+TRANSPOSED_ERR="$WORK_DIR/transposed.err"
+if "$BASH_AUDIT" "$AGENT" "$CREDS" >/dev/null 2>"$TRANSPOSED_ERR"; then
+    fail "scripts/port-audit.sh accepted a transposed 'AGENT CREDENTIALS_FILE' vector instead of rejecting it"
+elif grep -q "transposed" "$TRANSPOSED_ERR"; then
+    pass "scripts/port-audit.sh rejects a transposed argument vector, naming the transposition"
+else
+    fail "scripts/port-audit.sh rejected the transposed vector but did not name it as a transposition: $(cat "$TRANSPOSED_ERR")"
+fi
+if grep -q "credentials file not found" "$TRANSPOSED_ERR"; then
+    fail "scripts/port-audit.sh blamed a transposed AGENT argument on a missing credentials file, rather than naming the transposition"
+fi
+
 BASH_OUT="$WORK_DIR/bash.tsv"
 PY_OUT="$WORK_DIR/py.tsv"
 

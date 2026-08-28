@@ -2,10 +2,10 @@
 """01-interface-inventory.py: what ports exist, their names, aliases and
 operational state.
 
-Usage: 01-interface-inventory.py AGENT CREDENTIALS_FILE [--backend {subprocess,pysnmp}]
-    AGENT              host:port of the SNMP agent, e.g. 127.0.0.1:11161
+Usage: 01-interface-inventory.py CREDENTIALS_FILE AGENT [--backend {subprocess,pysnmp}]
     CREDENTIALS_FILE   a KEY=VALUE credentials file; see
                        lib/snmp_credentials.example and docs/06
+    AGENT              host:port of the SNMP agent, e.g. 127.0.0.1:11161
 
 One walk of IF-MIB's ifTable and ifXTable (RFC 2863), joined on ifIndex:
 ifDescr (the fixed vendor/type string), ifName (the short CLI-style
@@ -26,6 +26,9 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(REPO_ROOT))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from _lib import check_arg_order
 
 from lib.snmpaudit.backends import Row
 from lib.snmpaudit.backends.pysnmp_backend import PysnmpBackend
@@ -73,10 +76,12 @@ def build_backend(args: argparse.Namespace):
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("agent", metavar="AGENT")
     parser.add_argument("credentials_file", metavar="CREDENTIALS_FILE")
+    parser.add_argument("agent", metavar="AGENT")
     parser.add_argument("--backend", choices=("subprocess", "pysnmp"), default="subprocess")
     args = parser.parse_args(argv)
+
+    check_arg_order(args.credentials_file, args.agent, "01-interface-inventory.py")
 
     backend = build_backend(args)
 

@@ -17,7 +17,7 @@
 #
 # See 03-cpu-memory.py for the same recipe in Python.
 #
-# Usage: 03-cpu-memory.sh AGENT CREDENTIALS_FILE
+# Usage: 03-cpu-memory.sh CREDENTIALS_FILE AGENT
 
 set -uo pipefail
 

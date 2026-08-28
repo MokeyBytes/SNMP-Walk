@@ -40,6 +40,8 @@ ENUMS_CSV="$REPO_ROOT/reference/enums.csv"
 
 # shellcheck source=/dev/null
 source "$LIB_FILE"
+# shellcheck source=/dev/null
+source "$SCRIPT_DIR/_arg_check.sh"
 
 usage() {
     echo "usage: $(basename "$0") CREDENTIALS_FILE AGENT" >&2
@@ -54,6 +56,9 @@ fi
 
 CREDENTIALS_FILE="$1"
 AGENT="$2"
+if ! _arg_check_order "$CREDENTIALS_FILE" "$AGENT" "$(basename "$0")"; then
+    exit 1
+fi
 
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/port-audit.XXXXXX")"
 cleanup() {

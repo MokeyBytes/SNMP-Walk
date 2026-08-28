@@ -45,17 +45,42 @@ REPO_ROOT="$(cd "$RECIPE_LIB_DIR/../.." && pwd)"
 recipe_usage() {
     local prog="$1" description="$2"
     cat >&2 <<USAGE
-Usage: $prog AGENT CREDENTIALS_FILE
+Usage: $prog CREDENTIALS_FILE AGENT
 
-  AGENT               host:port of the SNMP agent, e.g. 127.0.0.1:11161 for
-                       the offline lab, or a real switch's address:161.
   CREDENTIALS_FILE     path to a credentials file in the format
                        lib/snmp_common.sh reads (see
                        lib/snmp_credentials.example).
+  AGENT               host:port of the SNMP agent, e.g. 127.0.0.1:11161 for
+                       the offline lab, or a real switch's address:161.
 
 $description
 USAGE
     exit 2
+}
+
+# _recipe_check_arg_order CREDENTIALS_FILE AGENT PROG: this repository's one
+# calling convention (decision 80) is CREDENTIALS_FILE AGENT. A
+# CREDENTIALS_FILE argument shaped like host:port, or an AGENT argument
+# naming a file that exists, means the two were transposed; this names
+# which, on stderr, rather than reporting a bare "credentials file not
+# found" for what is actually a swapped argument order. A copy of
+# scripts/_arg_check.sh's identical rule, kept separate because nothing
+# under use-cases/ sources across into scripts/.
+_RECIPE_AGENT_RE='^[^[:space:]/]+:[0-9]+$'
+
+_recipe_check_arg_order() {
+    local creds="$1" agent="$2" prog="$3"
+    if [[ "$creds" =~ $_RECIPE_AGENT_RE ]]; then
+        echo "$prog: CREDENTIALS_FILE argument '$creds' looks like AGENT (host:port)." >&2
+        echo "$prog: arguments are transposed. Usage: $prog CREDENTIALS_FILE AGENT" >&2
+        return 1
+    fi
+    if [[ ! "$agent" =~ $_RECIPE_AGENT_RE && -f "$agent" ]]; then
+        echo "$prog: AGENT argument '$agent' names an existing file." >&2
+        echo "$prog: arguments are transposed. Usage: $prog CREDENTIALS_FILE AGENT" >&2
+        return 1
+    fi
+    return 0
 }
 
 recipe_connect() {
@@ -69,8 +94,11 @@ recipe_connect() {
     if [[ $# -ne 2 ]]; then
         recipe_usage "$prog" "$description"
     fi
-    AGENT="$1"
-    if ! snmp_load_credentials "$2"; then
+    if ! _recipe_check_arg_order "$1" "$2" "$prog"; then
+        exit 2
+    fi
+    AGENT="$2"
+    if ! snmp_load_credentials "$1"; then
         exit 1
     fi
     if ! snmp_build_args; then

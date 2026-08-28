@@ -11,16 +11,16 @@ input rather than to save typing. Neither shared file is itself a recipe.
 Every recipe takes the same two arguments:
 
 ```
-RECIPE AGENT CREDENTIALS_FILE
+RECIPE CREDENTIALS_FILE AGENT
 ```
 
-- `AGENT`: `host:port` of the SNMP agent, e.g. `127.0.0.1:11161` for the offline lab, or a
-  real switch's `address:161`.
 - `CREDENTIALS_FILE`: a credentials file in the format
   [`lib/snmp_common.sh`](../../lib/snmp_common.sh) and
   [`lib/snmpaudit`](../../lib/snmpaudit/) both read (see
   [`lib/snmp_credentials.example`](../../lib/snmp_credentials.example)). Never a community
   string or passphrase on the command line.
+- `AGENT`: `host:port` of the SNMP agent, e.g. `127.0.0.1:11161` for the offline lab, or a
+  real switch's `address:161`.
 
 The Python scripts also take an optional `--backend {subprocess,pysnmp}`, defaulting to
 `subprocess`: it needs only net-snmp's own command-line tools, no `pip install` (decision
@@ -33,8 +33,8 @@ Against the lab:
 LAB_PORT=32204 lab/lab.sh up
 printf 'SNMP_VERSION=2c\nSNMP_COMMUNITY=public\n' > /tmp/lab-creds.env
 chmod 600 /tmp/lab-creds.env
-use-cases/system/01-system-identity.sh 127.0.0.1:32204 /tmp/lab-creds.env
-python3 use-cases/system/01-system-identity.py 127.0.0.1:32204 /tmp/lab-creds.env
+use-cases/system/01-system-identity.sh /tmp/lab-creds.env 127.0.0.1:32204
+python3 use-cases/system/01-system-identity.py /tmp/lab-creds.env 127.0.0.1:32204
 lab/lab.sh down
 ```
 

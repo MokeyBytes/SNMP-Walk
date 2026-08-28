@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """06-neighbor-discovery.py: what is connected, via both LLDP and CDP.
 
-Usage: 06-neighbor-discovery.py AGENT CREDENTIALS_FILE [--backend {subprocess,pysnmp}]
-    AGENT              host:port of the SNMP agent, e.g. 127.0.0.1:11161
+Usage: 06-neighbor-discovery.py CREDENTIALS_FILE AGENT [--backend {subprocess,pysnmp}]
     CREDENTIALS_FILE   a KEY=VALUE credentials file; see
                        lib/snmp_credentials.example and docs/06
+    AGENT              host:port of the SNMP agent, e.g. 127.0.0.1:11161
 
 Two walks, one table each, both joined back to ifIndex, neither the
 same way: CISCO-CDP-MIB's cdpCacheTable and LLDP-MIB's lldpRemTable.
@@ -43,6 +43,9 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(REPO_ROOT))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from _lib import check_arg_order
 
 from lib.snmpaudit.backends import Row
 from lib.snmpaudit.backends.pysnmp_backend import PysnmpBackend
@@ -76,10 +79,12 @@ def build_backend(args: argparse.Namespace):
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("agent", metavar="AGENT")
     parser.add_argument("credentials_file", metavar="CREDENTIALS_FILE")
+    parser.add_argument("agent", metavar="AGENT")
     parser.add_argument("--backend", choices=("subprocess", "pysnmp"), default="subprocess")
     args = parser.parse_args(argv)
+
+    check_arg_order(args.credentials_file, args.agent, "06-neighbor-discovery.py")
 
     backend = build_backend(args)
 

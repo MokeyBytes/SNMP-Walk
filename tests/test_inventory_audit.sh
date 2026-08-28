@@ -144,7 +144,7 @@ fi
 # ---------------------------------------------------------------------------
 BASH_OUT="$WORK_DIR/bash.out"
 BASH_ERR="$WORK_DIR/bash.err"
-if "$INVENTORY_SH" "$CREDS" "$LAB_HOST" "$LAB_PORT" >"$BASH_OUT" 2>"$BASH_ERR"; then
+if "$INVENTORY_SH" "$CREDS" "$AGENT" >"$BASH_OUT" 2>"$BASH_ERR"; then
     pass "inventory-audit.sh ran against the lab and exited 0"
 else
     fail "inventory-audit.sh exited non-zero against the lab: $(cat "$BASH_ERR")"
@@ -163,7 +163,7 @@ if "$PYTHON_BIN" -c "import pysnmp" >/dev/null 2>&1; then
 fi
 
 if [[ "$PYSNMP_AVAILABLE" -eq 1 ]]; then
-    if "$PYTHON_BIN" "$INVENTORY_PY" "$CREDS" "$LAB_HOST" "$LAB_PORT" >"$PY_OUT" 2>"$PY_ERR"; then
+    if "$PYTHON_BIN" "$INVENTORY_PY" "$CREDS" "$AGENT" >"$PY_OUT" 2>"$PY_ERR"; then
         pass "inventory-audit.py ran against the lab and exited 0"
     else
         fail "inventory-audit.py exited non-zero against the lab: $(cat "$PY_ERR")"
@@ -485,7 +485,7 @@ else
     else
         MUT_BASH_OUT="$WORK_DIR/mut_bash.out"
         MUT_BASH_ERR="$WORK_DIR/mut_bash.err"
-        "$INVENTORY_SH" "$CREDS" "$LAB_HOST" "$MUT_PORT" >"$MUT_BASH_OUT" 2>"$MUT_BASH_ERR" || true
+        "$INVENTORY_SH" "$CREDS" "$MUT_AGENT" >"$MUT_BASH_OUT" 2>"$MUT_BASH_ERR" || true
         if grep -q 'unreachable from the root' "$MUT_BASH_ERR" && grep -q '1001' "$MUT_BASH_ERR"; then
             pass "inventory-audit.sh names entity 1001 as unreachable on stderr against the broken-chain fixture"
         else
@@ -500,7 +500,7 @@ else
         if [[ "$PYSNMP_AVAILABLE" -eq 1 ]]; then
             MUT_PY_OUT="$WORK_DIR/mut_py.out"
             MUT_PY_ERR="$WORK_DIR/mut_py.err"
-            "$PYTHON_BIN" "$INVENTORY_PY" "$CREDS" "$LAB_HOST" "$MUT_PORT" >"$MUT_PY_OUT" 2>"$MUT_PY_ERR" || true
+            "$PYTHON_BIN" "$INVENTORY_PY" "$CREDS" "$MUT_AGENT" >"$MUT_PY_OUT" 2>"$MUT_PY_ERR" || true
             if grep -q 'unreachable from the root' "$MUT_PY_ERR" && grep -q '1001' "$MUT_PY_ERR"; then
                 pass "inventory-audit.py names entity 1001 as unreachable on stderr against the broken-chain fixture"
             else

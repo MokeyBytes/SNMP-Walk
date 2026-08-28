@@ -7,7 +7,7 @@
 # script cannot print a model name reference/oids.csv doesn't already
 # cite. See 01-system-identity.py for the same recipe in Python.
 #
-# Usage: 01-system-identity.sh AGENT CREDENTIALS_FILE
+# Usage: 01-system-identity.sh CREDENTIALS_FILE AGENT
 
 set -uo pipefail
 

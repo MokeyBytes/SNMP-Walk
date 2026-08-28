@@ -23,7 +23,7 @@
 #
 # See 05-optics.py for the same recipe in Python.
 #
-# Usage: 05-optics.sh AGENT CREDENTIALS_FILE
+# Usage: 05-optics.sh CREDENTIALS_FILE AGENT
 
 set -uo pipefail
 

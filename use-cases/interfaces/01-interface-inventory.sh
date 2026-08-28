@@ -2,10 +2,10 @@
 # 01-interface-inventory.sh: what ports exist, their names, aliases and
 # operational state.
 #
-# Usage: 01-interface-inventory.sh AGENT CREDENTIALS_FILE
-#   AGENT              host:port of the SNMP agent, e.g. 127.0.0.1:11161
+# Usage: 01-interface-inventory.sh CREDENTIALS_FILE AGENT
 #   CREDENTIALS_FILE   a KEY=VALUE credentials file; see
 #                      lib/snmp_credentials.example and docs/05
+#   AGENT              host:port of the SNMP agent, e.g. 127.0.0.1:11161
 #
 # One walk of IF-MIB's ifTable and ifXTable (RFC 2863), joined on
 # ifIndex: ifDescr (the fixed vendor/type string), ifName (the short
@@ -23,11 +23,14 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 . "$SCRIPT_DIR/_lib.sh"
 
 if [[ $# -lt 2 ]]; then
-    echo "usage: $(basename "$0") AGENT CREDENTIALS_FILE" >&2
+    echo "usage: $(basename "$0") CREDENTIALS_FILE AGENT" >&2
     exit 2
 fi
-AGENT="$1"
-CREDENTIALS_FILE="$2"
+CREDENTIALS_FILE="$1"
+AGENT="$2"
+if ! uc_check_arg_order "$CREDENTIALS_FILE" "$AGENT" "$(basename "$0")"; then
+    exit 2
+fi
 
 snmp_load_credentials "$CREDENTIALS_FILE" || exit 1
 snmp_build_args || exit 1

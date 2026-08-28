@@ -10,7 +10,7 @@
 # script states that caveat rather than ignoring it. See 06-config-saved.py
 # for the same recipe in Python.
 #
-# Usage: 06-config-saved.sh AGENT CREDENTIALS_FILE
+# Usage: 06-config-saved.sh CREDENTIALS_FILE AGENT
 
 set -uo pipefail
 

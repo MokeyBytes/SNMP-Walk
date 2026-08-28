@@ -20,6 +20,32 @@
 # associative arrays, no ${var,,} case-folding, no negative substring
 # offsets.
 
+# uc_check_arg_order CREDENTIALS_FILE AGENT PROG: this repository's one
+# calling convention (decision 80) is CREDENTIALS_FILE AGENT. Called before
+# lib/snmp_common.sh does anything with either argument, so it needs
+# neither AGENT nor SNMP_ARGS set yet. A CREDENTIALS_FILE argument shaped
+# like host:port, or an AGENT argument naming a file that exists, means the
+# two were transposed; this names which, on stderr, rather than reporting
+# a bare "credentials file not found" for what is actually a swapped
+# argument order. A copy of scripts/_arg_check.sh's identical rule, kept
+# separate because nothing under use-cases/ sources across into scripts/.
+_UC_AGENT_RE='^[^[:space:]/]+:[0-9]+$'
+
+uc_check_arg_order() {
+    local creds="$1" agent_arg="$2" prog="$3"
+    if [[ "$creds" =~ $_UC_AGENT_RE ]]; then
+        echo "$prog: CREDENTIALS_FILE argument '$creds' looks like AGENT (host:port)." >&2
+        echo "$prog: arguments are transposed. Usage: $prog CREDENTIALS_FILE AGENT" >&2
+        return 1
+    fi
+    if [[ ! "$agent_arg" =~ $_UC_AGENT_RE && -f "$agent_arg" ]]; then
+        echo "$prog: AGENT argument '$agent_arg' names an existing file." >&2
+        echo "$prog: arguments are transposed. Usage: $prog CREDENTIALS_FILE AGENT" >&2
+        return 1
+    fi
+    return 0
+}
+
 # _uc_hex_octets_to_rendered TOKENS
 #   TOKENS: a space-separated list of two-digit hex octets, e.g.
 #   "0A 00 00 01" (net-snmp's own fallback rendering for a non-printable

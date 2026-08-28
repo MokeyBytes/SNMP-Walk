@@ -16,19 +16,21 @@ whichever one your environment already has the tools for. Every recipe's shell a
 Python form takes the same two positional arguments:
 
 ```
-RECIPE AGENT CREDENTIALS_FILE
+RECIPE CREDENTIALS_FILE AGENT
 ```
 
-`AGENT` is `host:port`, e.g. `127.0.0.1:11161` against [the offline lab](../docs/08-the-offline-lab.md),
-or a real switch's `address:161`. `CREDENTIALS_FILE` is the one file holding whatever
-secret the walk needs, in the `KEY=VALUE` format `lib/snmp_common.sh` and
-`lib/snmpaudit` both read; see [`lib/snmp_credentials.example`](../lib/snmp_credentials.example)
-and [`docs/05`](../docs/05-walking-with-net-snmp.md). Never a community string or a
-passphrase as a command-line argument: that's how a secret ends up in shell history or
-another user's process listing, which `docs/05` covers in full. The Python scripts also
-take an optional `--backend {subprocess,pysnmp}`, defaulting to `subprocess`, which needs
-only net-snmp's own command-line tools and no `pip install`; see
-[`docs/06`](../docs/06-walking-with-python.md).
+`CREDENTIALS_FILE` is the one file holding whatever secret the walk needs, in the
+`KEY=VALUE` format `lib/snmp_common.sh` and `lib/snmpaudit` both read; see
+[`lib/snmp_credentials.example`](../lib/snmp_credentials.example) and
+[`docs/05`](../docs/05-walking-with-net-snmp.md). `AGENT` is `host:port`, e.g.
+`127.0.0.1:11161` against [the offline lab](../docs/08-the-offline-lab.md), or a real
+switch's `address:161`. Never a community string or a passphrase as a command-line
+argument: that's how a secret ends up in shell history, in whatever `execve` auditing
+records (`auditd`, on the primary target), or in a script's own `set -x` trace — never in
+a process listing, which `docs/05` explains net-snmp scrubs from its own `argv` before a
+`ps` can catch it. The Python scripts also take an optional `--backend {subprocess,pysnmp}`,
+defaulting to `subprocess`, which needs only net-snmp's own command-line tools and no
+`pip install`; see [`docs/06`](../docs/06-walking-with-python.md).
 
 For what each individual recipe answers, the MIB it reads, and its own worked output,
 see the README inside `interfaces/` or `system/` — this page is the index, not a copy of

@@ -176,9 +176,9 @@ run_recipe() {
     # a non-zero exit.
     local name="$1" ext="$2" out status
     if [[ "$ext" == sh ]]; then
-        out="$(bash "$RECIPE_DIR/$name.sh" "$AGENT" "$CREDS_FILE" 2>"$WORK_DIR/$name.$ext.stderr")"
+        out="$(bash "$RECIPE_DIR/$name.sh" "$CREDS_FILE" "$AGENT" 2>"$WORK_DIR/$name.$ext.stderr")"
     else
-        out="$(python3 "$RECIPE_DIR/$name.py" "$AGENT" "$CREDS_FILE" 2>"$WORK_DIR/$name.$ext.stderr")"
+        out="$(python3 "$RECIPE_DIR/$name.py" "$CREDS_FILE" "$AGENT" 2>"$WORK_DIR/$name.$ext.stderr")"
     fi
     status=$?
     if [[ "$status" -ne 0 ]]; then
