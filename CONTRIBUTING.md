@@ -18,8 +18,12 @@ of whether the rest of a change is otherwise correct.
    repository's own `.gitignore` already excludes `.venv/`, so a citation or link check
    run from a checkout with this venv in place never scans it).
 3. `shellcheck` and `ruff` aren't `dnf`-installable on RHEL's default repositories.
-   `ruff` has a prebuilt `pip` wheel (`.venv/bin/pip install ruff`, or install it
-   alongside your own tooling); `shellcheck` ships a static binary release at
+   `ruff` has a prebuilt `pip` wheel; install the same pinned version
+   `.github/workflows/as-ci.sh` installs (`pip install ruff==0.16.5`), rather than
+   whatever `pip` resolves as latest that day. A later ruff release can add or
+   tighten a rule and fail a file this one passes, which is what pinning here
+   protects against.
+   `shellcheck` ships a static binary release at
    <https://github.com/koalaman/shellcheck/releases/tag/v0.11.0>, the same pinned
    version `.github/workflows/ci-entrypoint.sh` installs, or install it via your
    platform's own package manager (`brew install shellcheck` on macOS,

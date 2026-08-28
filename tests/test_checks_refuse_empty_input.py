@@ -50,22 +50,21 @@ class EveryCheckerRefusesEmptyInputTests(unittest.TestCase):
 
     def test_every_checker_refuses_an_empty_directory(self):
         for checker in CHECKER_SCRIPTS:
-            with self.subTest(checker=checker.name):
-                with tempfile.TemporaryDirectory() as tmp:
-                    result = subprocess.run(
-                        [sys.executable, str(checker), tmp],
-                        capture_output=True,
-                        text=True,
-                        timeout=30,
-                        check=False,
-                    )
-                    self.assertNotEqual(
-                        result.returncode,
-                        0,
-                        f"{checker.name} exited 0 against an empty directory "
-                        f"(examined nothing and reported success):\n"
-                        f"{result.stdout}{result.stderr}",
-                    )
+            with self.subTest(checker=checker.name), tempfile.TemporaryDirectory() as tmp:
+                result = subprocess.run(
+                    [sys.executable, str(checker), tmp],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                    check=False,
+                )
+                self.assertNotEqual(
+                    result.returncode,
+                    0,
+                    f"{checker.name} exited 0 against an empty directory "
+                    f"(examined nothing and reported success):\n"
+                    f"{result.stdout}{result.stderr}",
+                )
 
 
 class CheckExternalUrlsHermeticOnEmptyInputTests(unittest.TestCase):
@@ -77,7 +76,7 @@ class CheckExternalUrlsHermeticOnEmptyInputTests(unittest.TestCase):
 
     def test_no_socket_is_opened_when_nothing_is_found_to_check(self):
         sys.path.insert(0, str(TESTS_DIR.parent))
-        from tests import check_external_urls  # noqa: PLC0415
+        from tests import check_external_urls
 
         def _blocked_connect(self, *_args, **_kwargs):
             raise AssertionError(

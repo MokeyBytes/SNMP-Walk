@@ -23,8 +23,16 @@ mkdir -p "$HOME/.local/bin"
 ln -sf /usr/bin/python3.12 "$HOME/.local/bin/python3"
 export PATH="$HOME/.local/bin:$PATH"
 
-echo "=== installing ruff (no RHEL package for it either; pip has a prebuilt wheel) ==="
-python3.12 -m pip install --quiet --user ruff
+# Pinned rather than tracking whatever PyPI resolves as latest on the
+# day the job runs, the same reasoning ci-entrypoint.sh gives for its
+# SHELLCHECK_VERSION pin (decision 55): ruff's rule set changes between
+# releases, so an unpinned install can redden this repository without a
+# single line of its own code changing, which is exactly what happened
+# when ruff 0.16.5 replaced the 0.16.4 this pin now fixes in place.
+# CONTRIBUTING.md quotes this same version for a developer's own machine.
+echo "=== installing ruff (no RHEL package for it either; pip has a prebuilt wheel), pinned ==="
+RUFF_VERSION="0.16.5"
+python3.12 -m pip install --quiet --user "ruff==${RUFF_VERSION}"
 
 echo "=== a venv for the toolkit requirements, gitignored so the checkers skip it ==="
 cd "$WORK_DIR"
