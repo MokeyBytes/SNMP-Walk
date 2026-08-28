@@ -1,0 +1,20 @@
+# Capstan process artifacts — spec, decision log, tracker, scout returns.
+# Deliberately not committed: this is a public teaching repo, not a process record.
+.capstan/
+
+# Local SNMP credentials and captured device data — never commit these.
+.env
+*.env
+!*.env.example
+secrets/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+
+# macOS
+.DS_Store
