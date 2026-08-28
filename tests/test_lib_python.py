@@ -75,6 +75,7 @@ from lib.snmpaudit.mib_support import Support, probe
 
 try:
     import pysnmp  # noqa: F401
+
     from lib.snmpaudit import capabilities
 
     PYSNMP_AVAILABLE = True
