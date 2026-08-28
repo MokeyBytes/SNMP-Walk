@@ -47,15 +47,20 @@ A stack of two switches (`C9300-48P`), member 1 active and member 2 standby:
   member's first uplink.
 - `entAliasMappingIdentifier` rows mapping each port's physical entity to its `ifIndex`,
   and `dot1dBasePortIfIndex` rows mapping bridge ports to `ifIndex`. The two numbering
-  schemes are deliberately offset (bridge port = 100 + `ifIndex`), so a script that
-  assumes the two numbers are equal breaks against this fixture instead of working by
-  coincidence.
+  schemes are deliberately irregular, not a fixed offset: bridge ports are assigned in
+  the order each port registered with the bridge, which is not `ifIndex` order, and not
+  the same order on both stack members. Only `Te1/1/1` and `Te2/1/1` happen to keep a
+  bridge port of `ifIndex + 100`; nothing else in the table does, so no single arithmetic
+  rule recovers `ifIndex` from bridge port, and a script that assumes one breaks against
+  this fixture instead of working by coincidence.
 - Stack membership (`CISCO-STACKWISE-MIB`), PoE (`POWER-ETHERNET-MIB` and
-  `CISCO-POWER-ETHERNET-EXT-MIB`), a handful of learned MAC addresses (`BRIDGE-MIB`),
-  VLANs and trunk configuration (`CISCO-VLAN-MEMBERSHIP-MIB` and `CISCO-VTP-MIB`), CDP
-  and LLDP neighbours on the two primary uplinks, port security on a couple of access
-  ports, and config-changed/config-saved timestamps (`CISCO-CONFIG-MAN-MIB`) set so the
-  running config has an unsaved change to find.
+  `CISCO-POWER-ETHERNET-EXT-MIB`) on two differently-sized PSE groups whose port numbers
+  don't track physical position either, a handful of learned MAC addresses
+  (`BRIDGE-MIB`), VLANs and trunk configuration (`CISCO-VLAN-MEMBERSHIP-MIB` and
+  `CISCO-VTP-MIB`), CDP and LLDP neighbours on the two primary uplinks plus one
+  CDP-only neighbour (an older switch that never speaks LLDP) on a third port, port
+  security on a couple of access ports, and config-changed/config-saved timestamps
+  (`CISCO-CONFIG-MAN-MIB`) set so the running config has an unsaved change to find.
 
 Every OID above traces to a row in `reference/oids.csv`. `generate_fixture.py` looks up
 each object by MIB module and name and refuses to run if the table doesn't have it, so a
@@ -84,10 +89,14 @@ belongs in the script reading the value, not in what the agent returns.
 
 **The port-group-to-`ifIndex` correspondence for PoE is empirical, not specified.**
 `CISCO-POWER-ETHERNET-EXT-MIB` doesn't document how `pethPsePortGroupIndex` and
-`pethPsePortIndex` map to a physical port (decision 12). The fixture uses the
-group-equals-stack-member, port-equals-position convention, and resolves the mapping
-properly through `cpeExtPsePortEntPhyIndex` and `entAliasMappingIdentifier` rather than
-assuming the convention holds.
+`pethPsePortIndex` map to a physical port (decision 12). The fixture uses
+group-equals-stack-member, but deliberately not port-equals-position: member 1's PSE
+group has no row for `Gi1/0/3` (the port already carrying the planted duplex mismatch),
+member 2's has no rows for `Gi2/0/7` or `Gi2/0/8`, and neither group's remaining port
+numbers march in step with physical order. The two groups are also different sizes (7
+and 6 ports). Every script resolves the mapping properly through
+`cpeExtPsePortEntPhyIndex` and `entAliasMappingIdentifier`; `(group - 1) * 8 + port`
+arithmetic gets nearly every row in this fixture wrong.
 
 ## Starting and stopping it
 
