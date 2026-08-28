@@ -32,3 +32,10 @@ lab/run/
 # reader's own request (decision 19). Nothing under here is ever tracked.
 mibs/downloaded/
 
+# fetch-mibs.sh accepts -d DIR, so fetched content can land under any
+# directory below mibs/, not just the default above. Cover the file
+# extension everywhere beneath the tree, or a reader following -d
+# elsewhere leaves fetched vendor content one `git add .` from being
+# tracked (decision 56).
+mibs/**/*.my
+

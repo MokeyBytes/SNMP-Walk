@@ -12,7 +12,8 @@ repository ships a script that fetches them instead of a folder that contains th
 
 ## The difference a MIB file makes
 
-Walk the lab without any MIB files installed:
+Walk the lab with net-snmp's own defaults, before this repository's fetch script has
+done anything:
 
 ```
 $ snmpwalk -v2c -c public 127.0.0.1:11161 1.3.6.1.4.1.9.9.500.1.2.1.1.3
@@ -21,27 +22,44 @@ SNMPv2-SMI::enterprises.9.9.500.1.2.1.1.3.2000 = INTEGER: 4
 ```
 [SIMULATED - snmpsim fixture, not a hardware capture]
 
-net-snmp knows `enterprises` by name because that much is baked into every build.
-Everything past it, the object and its enumerated values, prints as bare numbers,
-because nothing on this machine has told net-snmp what `1.3.6.1.4.1.9.9.500.1.2.1.1.3`
-means or that `1` and `4` are labels rather than arbitrary integers.
+That `SNMPv2-SMI::enterprises` prefix isn't baked into the net-snmp binary. It's read
+from `SNMPv2-SMI`, a standard MIB file, and it shows up here because RHEL's
+`net-snmp-libs` package already installed it before you ran anything (see "Where the
+MIB files actually come from," below, for the other 67). Set `MIBS=""` to turn that
+off and see what a workstation with no MIB files at all, not even the standard ones,
+would show for the same walk:
 
-Fetch the right MIB modules and point net-snmp at them, and the same walk against the
-same agent reads differently:
+```
+$ MIBS="" snmpwalk -v2c -c public 127.0.0.1:11161 1.3.6.1.4.1.9.9.500.1.2.1.1.3
+iso.3.6.1.4.1.9.9.500.1.2.1.1.3.1000 = INTEGER: 1
+iso.3.6.1.4.1.9.9.500.1.2.1.1.3.2000 = INTEGER: 4
+```
+[SIMULATED - snmpsim fixture, not a hardware capture]
+
+Either way, what's still bare numbers is `9.9.500.1.2.1.1.3` itself and the raw `1`
+and `4` values. Nothing standard defines those: they're Cisco's own
+`CISCO-STACKWISE-MIB`, and no package installs that for you. Fetch the modules that
+define it and point net-snmp at them, and the same walk against the same agent reads
+differently:
 
 ```
 $ mibs/fetch-mibs.sh CISCO-SMI CISCO-TC ENTITY-MIB CISCO-STACKWISE-MIB
-fetch-mibs: CISCO-SMI -> mibs/downloaded/CISCO-SMI.my
-fetch-mibs: CISCO-TC -> mibs/downloaded/CISCO-TC.my
-fetch-mibs: ENTITY-MIB -> mibs/downloaded/ENTITY-MIB.my
-fetch-mibs: CISCO-STACKWISE-MIB -> mibs/downloaded/CISCO-STACKWISE-MIB.my
+fetch-mibs: CISCO-SMI -> /home/you/snmp-walk-tutorial/mibs/downloaded/CISCO-SMI.my
+fetch-mibs: CISCO-TC -> /home/you/snmp-walk-tutorial/mibs/downloaded/CISCO-TC.my
+fetch-mibs: ENTITY-MIB -> /home/you/snmp-walk-tutorial/mibs/downloaded/ENTITY-MIB.my
+fetch-mibs: CISCO-STACKWISE-MIB -> /home/you/snmp-walk-tutorial/mibs/downloaded/CISCO-STACKWISE-MIB.my
+fetch-mibs: point net-snmp at these with, e.g.:
+  MIBDIRS="+/home/you/snmp-walk-tutorial/mibs/downloaded" MIBS="+CISCO-SMI:CISCO-TC:ENTITY-MIB:CISCO-STACKWISE-MIB" snmpwalk ...
 
 $ MIBDIRS="+$(pwd)/mibs/downloaded" MIBS="+CISCO-STACKWISE-MIB" \
     snmpwalk -v2c -c public 127.0.0.1:11161 1.3.6.1.4.1.9.9.500.1.2.1.1.3
 CISCO-STACKWISE-MIB::cswSwitchRole.1000 = INTEGER: master(1)
 CISCO-STACKWISE-MIB::cswSwitchRole.2000 = INTEGER: standby(4)
 ```
-[SIMULATED - snmpsim fixture, not a hardware capture]
+[SIMULATED - snmpsim fixture, not a hardware capture; the destination directory is
+this transcript's own, run from `/home/you/snmp-walk-tutorial` — yours will show
+wherever you cloned the repository, because `fetch-mibs.sh` always logs the absolute
+path it wrote to]
 
 Same agent, same OID, same bytes on the wire. Nothing about the switch or the walk
 changed. What changed is that net-snmp can now look `cswSwitchRole` up, and can look
@@ -63,13 +81,23 @@ net-snmp can't compile:
 
 ```
 $ mibs/fetch-mibs.sh CISCO-STACKWISE-MIB
+fetch-mibs: CISCO-STACKWISE-MIB -> /home/you/snmp-walk-tutorial/mibs/downloaded/CISCO-STACKWISE-MIB.my
+fetch-mibs: point net-snmp at these with, e.g.:
+  MIBDIRS="+/home/you/snmp-walk-tutorial/mibs/downloaded" MIBS="+CISCO-STACKWISE-MIB" snmpwalk ...
+
 $ MIBDIRS="+$(pwd)/mibs/downloaded" MIBS="+CISCO-STACKWISE-MIB" \
     snmptranslate -On CISCO-STACKWISE-MIB::cswSwitchRole
-Cannot find module (ENTITY-MIB): At line 25 in .../CISCO-STACKWISE-MIB.my
-Cannot find module (CISCO-TC): At line 35 in .../CISCO-STACKWISE-MIB.my
-Cannot find module (CISCO-SMI): At line 37 in .../CISCO-STACKWISE-MIB.my
-Unable to find a matching object identifier for "CISCO-STACKWISE-MIB::cswSwitchRole"
+MIB search path: /home/you/.snmp/mibs:/usr/share/snmp/mibs:/home/you/snmp-walk-tutorial/mibs/downloaded
+Cannot find module (ENTITY-MIB): At line 25 in /home/you/snmp-walk-tutorial/mibs/downloaded/CISCO-STACKWISE-MIB.my
+Cannot find module (CISCO-TC): At line 35 in /home/you/snmp-walk-tutorial/mibs/downloaded/CISCO-STACKWISE-MIB.my
+Cannot find module (CISCO-SMI): At line 37 in /home/you/snmp-walk-tutorial/mibs/downloaded/CISCO-STACKWISE-MIB.my
+... (every object in the module then fails to link, one "Cannot adopt OID" line
+    each, cascading from those three missing imports) ...
+CISCO-STACKWISE-MIB::cswSwitchRole: Unknown Object Identifier
 ```
+[Captured against RHEL 9's own net-snmp 5.9.1; the exact wording and line numbers of
+`snmptranslate`'s cascade can vary by version, but the shape — three missing-module
+errors, then everything downstream of them failing to link — does not]
 
 This is a real, general gotcha, not specific to this one MIB: net-snmp resolves a
 name by parsing the module that declares it, and that module's `IMPORTS` clause names
@@ -78,8 +106,8 @@ MIB file that quotes `IMPORTS` from other modules is naming its own dependencies
 same way a source file's own `import` statements do, and skipping one breaks the
 build the same way. `fetch-mibs.sh` fetches exactly the module names you give it and
 nothing else; if a name it needs isn't among them, resolution fails the same way it
-would with a hand-copied file. Open the module you want, in fact, or in the browser at
-Cisco's own repository, read its `IMPORTS` clause, and fetch what it names too.
+would with a hand-copied file. Open the module you fetched, or open it in the browser
+at Cisco's own repository, read its `IMPORTS` clause, and fetch what it names too.
 
 ## `MIBS`, `MIBDIRS`, and the flags that mean the same thing
 
@@ -161,9 +189,9 @@ same instinct into your own estate.
 Cisco's MIB repository carries no `LICENSE` file. Not a restrictive one, not a
 permissive one: none. GitHub's own API confirms it (`license: null`), and there's no
 license text anywhere in the repository to read instead. That means Cisco hasn't
-granted redistribution rights to that content, explicitly or otherwise, to anyone,
-including a teaching repository that would otherwise just copy a folder of `.my`
-files into its own tree and call it done.
+granted redistribution rights to that content explicitly, to anyone, including a
+teaching repository that would otherwise just copy a folder of `.my` files into its
+own tree and call it done.
 
 So this repository doesn't. `mibs/fetch-mibs.sh` downloads named modules from
 Cisco's own URL, at your own request, when you run it, and every file it writes
@@ -186,10 +214,13 @@ mibs/fetch-mibs.sh [-d DIR] [--force] MODULE [MODULE...]
 ```
 
 Each `MODULE` is a bare module name, case-sensitive, matching Cisco's own file
-naming: `CISCO-STACKWISE-MIB`, not `cisco-stackwise-mib`. The script fetches
-`<MODULE>.my` from Cisco's repository, checks that what came back actually looks
-like MIB source, and installs it as `DIR/<MODULE>.my`. `DIR` defaults to
-`mibs/downloaded`, next to the script.
+naming: `CISCO-STACKWISE-MIB`, not `cisco-stackwise-mib`. Letters, digits, `.`, `_`
+and `-` only, checked before the name becomes a path or a URL; anything else is
+refused immediately with its own exit status (3), never handed to the filesystem or
+the network. The script fetches `<MODULE>.my` from Cisco's repository, checks that
+what came back actually declares the module you asked for and looks like MIB source,
+and installs it as `DIR/<MODULE>.my`. `DIR` defaults to `mibs/downloaded`, next to
+the script.
 
 **What "looks like MIB source" means, concretely.** A real module opens with
 `<NAME> DEFINITIONS ::= BEGIN` and closes with a lone `END` line, per RFC 2578 §3.2.

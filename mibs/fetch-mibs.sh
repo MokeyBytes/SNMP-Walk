@@ -33,6 +33,15 @@ BASE_URL="${CISCO_MIB_BASE_URL:-https://raw.githubusercontent.com/cisco/cisco-mi
 DEST_DIR="$SCRIPT_DIR/downloaded"
 FORCE=0
 
+# A module name becomes a filesystem path (dest_file, tmp_file), a URL
+# component, and the thing we compare the fetched content against. It is
+# validated once, here, against this shape, before it becomes any of
+# those three things. That is the only guard this script needs: reject
+# anything with a '/' or a '.' pair that could walk out of DEST_DIR, and
+# anything that could act as a regex metacharacter once compared, before
+# a single path is built from it.
+MODULE_NAME_RE='^[A-Za-z0-9][A-Za-z0-9._-]*$'
+
 usage() {
     cat >&2 <<'EOF'
 usage: fetch-mibs.sh [-d DIR] [--force] MODULE [MODULE...]
@@ -47,6 +56,10 @@ given lookup needs.
   --force     re-download even if the module is already present
   -h, --help  this message
 
+A MODULE is a bare Cisco MIB module name: letters, digits, '.', '_' and
+'-', starting with a letter or digit. Anything else is refused before it
+ever becomes a path or a URL (exit 3).
+
 Example, the chain CISCO-STACKWISE-MIB needs to resolve on this
 repository's lab:
   fetch-mibs.sh CISCO-SMI CISCO-TC ENTITY-MIB CISCO-STACKWISE-MIB
@@ -55,6 +68,37 @@ EOF
 
 log() {
     printf '%s\n' "$*" >&2
+}
+
+# No real Cisco or IETF MIB module name runs anywhere near this long;
+# it exists to reject an absurd name before it reaches a filesystem
+# call, rather than let mkdir/curl/rm fail on it with their own raw
+# "File name too long" noise ahead of this script's own message.
+MAX_MODULE_NAME_LEN=64
+
+# Exits 3, distinct from the exit-2 usage errors above it, so a caller
+# can tell "you typed this wrong" apart from "this name is not a MIB
+# module name and never will be, no matter how you invoke the script".
+reject_module_name() {
+    local name="$1"
+    local why="$2"
+    log "fetch-mibs: invalid module name: '$name' - $why"
+    usage
+    exit 3
+}
+
+# Validates one module name against MODULE_NAME_RE and the length cap
+# above, and appends it to modules[] once it passes. Called for every
+# argument before it becomes a path, a URL, or anything else.
+add_module() {
+    local name="$1"
+    if [[ ! "$name" =~ $MODULE_NAME_RE ]]; then
+        reject_module_name "$name" "must match $MODULE_NAME_RE"
+    fi
+    if [[ "${#name}" -gt "$MAX_MODULE_NAME_LEN" ]]; then
+        reject_module_name "$name" "longer than $MAX_MODULE_NAME_LEN characters"
+    fi
+    modules+=("$name")
 }
 
 modules=()
@@ -80,7 +124,7 @@ while [[ $# -gt 0 ]]; do
         --)
             shift
             while [[ $# -gt 0 ]]; do
-                modules+=("$1")
+                add_module "$1"
                 shift
             done
             ;;
@@ -90,7 +134,7 @@ while [[ $# -gt 0 ]]; do
             exit 2
             ;;
         *)
-            modules+=("$1")
+            add_module "$1"
             shift
             ;;
     esac
@@ -141,7 +185,11 @@ fetch_one() {
 
     if [[ "$http_code" != "200" ]]; then
         rm -f "$tmp_file"
-        log "fetch-mibs: $module: server returned HTTP $http_code for $url - check the module name (case-sensitive)"
+        if [[ "$http_code" == "404" ]]; then
+            log "fetch-mibs: $module: server returned HTTP 404 for $url - check the module name (case-sensitive)"
+        else
+            log "fetch-mibs: $module: server returned HTTP $http_code for $url (expected 200)"
+        fi
         return 1
     fi
 
@@ -150,11 +198,29 @@ fetch_one() {
     # limit notice, or an HTML error page satisfies neither, so this
     # catches a "successful" download that isn't actually MIB source
     # without depending on Cisco's HTTP status being right every time.
-    if ! grep -Eq "^[[:space:]]*${module}[[:space:]]+DEFINITIONS[[:space:]]*::=[[:space:]]*BEGIN" "$tmp_file"; then
-        log "fetch-mibs: $module: downloaded content does not look like a MIB module (no '${module} DEFINITIONS ::= BEGIN' line) - got an error page or unexpected content from $url"
+    #
+    # The declared name is extracted with a fixed pattern that never
+    # embeds $module, then compared to $module with plain string
+    # equality. $module is validated (see MODULE_NAME_RE above) but is
+    # never turned into part of a regex here, so it can't act as one -
+    # a name of "A|" cannot make this accept a body that declares
+    # "SOMETHING-ELSE".
+    local declared
+    declared="$(grep -Em1 '^[[:space:]]*[A-Za-z0-9][A-Za-z0-9._-]*[[:space:]]+DEFINITIONS[[:space:]]*::=[[:space:]]*BEGIN[[:space:]]*$' "$tmp_file" \
+        | sed -E 's/^[[:space:]]*([A-Za-z0-9._-]+)[[:space:]].*/\1/')"
+
+    if [[ -z "$declared" ]]; then
+        log "fetch-mibs: $module: downloaded content does not look like a MIB module (no '<NAME> DEFINITIONS ::= BEGIN' line) - got an error page or unexpected content from $url"
         rm -f "$tmp_file"
         return 1
     fi
+
+    if [[ "$declared" != "$module" ]]; then
+        log "fetch-mibs: $module: downloaded content declares module '$declared', not '$module' - refusing to install content for the wrong module under this name"
+        rm -f "$tmp_file"
+        return 1
+    fi
+
     if ! grep -Eq "^END[[:space:]]*$" "$tmp_file"; then
         log "fetch-mibs: $module: downloaded content has no closing 'END' line - looks truncated"
         rm -f "$tmp_file"
