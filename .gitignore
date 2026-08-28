@@ -26,3 +26,9 @@ venv/
 lab/.venv/
 lab/run/
 
+# MIB files fetched by mibs/fetch-mibs.sh (slice: mib-files). Cisco's
+# public MIB repository carries no LICENSE file, so this repository
+# vendors none of its content — only a script that fetches it at the
+# reader's own request (decision 19). Nothing under here is ever tracked.
+mibs/downloaded/
+
