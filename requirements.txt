@@ -1,0 +1,20 @@
+# Dependencies for lib/snmpaudit's pysnmp backend
+# (lib/snmpaudit/backends/pysnmp_backend.py) and its capability detection
+# (lib/snmpaudit/capabilities.py). See docs/06-walking-with-python.md.
+#
+# pysmi is pinned explicitly on purpose: pysnmp does not declare it as a
+# dependency, but name-based lookups such as ObjectIdentity("IF-MIB",
+# "ifName") need it (decision 31, and the same gotcha lab/requirements.txt
+# already documents for snmpsim). Without it, code that never resolves a
+# MIB name works fine and code that does fails at the first name lookup.
+#
+# If installing these is not possible on your host, use
+# lib/snmpaudit/backends/subprocess_backend.py instead: it needs only
+# net-snmp's own command-line tools, no Python packages at all.
+#
+# Versions confirmed working on Python 3.12 and 3.14 (this effort,
+# 2026-08-28), the same pins lab/requirements.txt uses for consistency
+# between the lab and the toolkit that walks it.
+pysnmp==7.1.29
+pysmi==2.0.0
+pyasn1==0.6.4
