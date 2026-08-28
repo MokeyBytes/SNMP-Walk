@@ -25,12 +25,13 @@ RECIPE CREDENTIALS_FILE AGENT
 [`docs/05`](../docs/05-walking-with-net-snmp.md). `AGENT` is `host:port`, e.g.
 `127.0.0.1:11161` against [the offline lab](../docs/08-the-offline-lab.md), or a real
 switch's `address:161`. Never a community string or a passphrase as a command-line
-argument: that's how a secret ends up in shell history, in whatever `execve` auditing
-records (`auditd`, on the primary target), or in a script's own `set -x` trace — never in
-a process listing, which `docs/05` explains net-snmp scrubs from its own `argv` before a
-`ps` can catch it. The Python scripts also take an optional `--backend {subprocess,pysnmp}`,
-defaulting to `subprocess`, which needs only net-snmp's own command-line tools and no
-`pip install`; see [`docs/06`](../docs/06-walking-with-python.md).
+argument. That is not because it would show up in a process listing. net-snmp overwrites
+its own arguments while parsing them, so a `ps` run a moment later shows nothing there.
+The real exposure is shell history, plus whatever execve auditing (`auditd`, on the
+primary target) or a script's own `set -x` trace records at the instant the process
+starts. `docs/05` works through both in full. The Python scripts also take an optional
+`--backend {subprocess,pysnmp}`, defaulting to `subprocess`, which needs only net-snmp's
+own command-line tools and no `pip install`; see [`docs/06`](../docs/06-walking-with-python.md).
 
 For what each individual recipe answers, the MIB it reads, and its own worked output,
 see the README inside `interfaces/` or `system/` — this page is the index, not a copy of

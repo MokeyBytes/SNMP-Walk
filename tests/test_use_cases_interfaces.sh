@@ -76,6 +76,31 @@ EOF
 chmod 600 "$CREDS"
 
 # ---------------------------------------------------------------------------
+# -1. use-cases/README.md's secret-exposure claim must state the same
+#     ordering docs/05 and use-cases/interfaces/README.md do (decision 90):
+#     the secret is captured at execve, before net-snmp's own argv scrub
+#     runs, so nothing about "never" or "before a ps can catch it" belongs
+#     here. Not lab-dependent; a document check.
+# ---------------------------------------------------------------------------
+
+echo "=== use-cases/README.md's secret-exposure claim matches docs/05's ordering, not a stronger one ==="
+UC_ROOT_README="$REPO_ROOT/use-cases/README.md"
+uc_root_readme_normalized="$(tr '\n' ' ' <"$UC_ROOT_README" | tr -s ' ')"
+if printf '%s' "$uc_root_readme_normalized" | grep -qF "before a \`ps\` can catch it"; then
+    fail "use-cases/README.md still claims the scrub beats ps to it, an ordering guarantee net-snmp does not give (docs/05 says the opposite: captured at execve, before the scrub)"
+elif printf '%s' "$uc_root_readme_normalized" | grep -qF "never in a process listing"; then
+    fail "use-cases/README.md still says the secret is 'never' in a process listing, dropping docs/05's hedge"
+else
+    pass "use-cases/README.md does not overstate the process-listing ordering"
+fi
+if printf '%s' "$uc_root_readme_normalized" | grep -qF "shows nothing there" && \
+   printf '%s' "$uc_root_readme_normalized" | grep -qF "execve auditing"; then
+    pass "use-cases/README.md states the mechanism the way use-cases/interfaces/README.md and docs/05 do"
+else
+    fail "use-cases/README.md is missing the corrected mechanism wording ('shows nothing there' / 'execve auditing')"
+fi
+
+# ---------------------------------------------------------------------------
 # 0. The lab must already be reachable, or nothing below means anything.
 # ---------------------------------------------------------------------------
 
