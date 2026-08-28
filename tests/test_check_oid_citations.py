@@ -67,7 +67,7 @@ class CheckOidCitationsTests(unittest.TestCase):
             "interface description,high,"
             "https://www.rfc-editor.org/rfc/rfc2863.txt\n"
         ]
-        fabricated = "1.3.6.1.9.9.9.9.9"
+        fabricated = "1.3.6.1.9.9.9.9.9"  # oid-check: ignore -- this literal is deliberately uncited, used to test the checker itself
         extra_files = {
             "docs/example.md": f"Walk `{fabricated}` to see the fabricated value.\n",
         }
@@ -112,7 +112,7 @@ class CheckOidCitationsTests(unittest.TestCase):
             "interface description,high,"
             "https://www.rfc-editor.org/rfc/rfc2863.txt\n"
         ]
-        fabricated = "1.3.6.1.9.9.9.9.9"
+        fabricated = "1.3.6.1.9.9.9.9.9"  # oid-check: ignore -- this literal is deliberately uncited, used to test the checker itself
         extra_files = {
             "docs/counter-example.md": f"Do not trust `{fabricated}`, it is invented.\n",
         }
@@ -135,7 +135,7 @@ class CheckOidCitationsTests(unittest.TestCase):
             "interface description,high,"
             "https://www.rfc-editor.org/rfc/rfc2863.txt\n"
         ]
-        fabricated = "1.3.6.1.9.9.9.9.9"
+        fabricated = "1.3.6.1.9.9.9.9.9"  # oid-check: ignore -- this literal is deliberately uncited, used to test the checker itself
         extra_files = {
             "docs/counter-example.md": (
                 f"Do not trust `{fabricated}`.  <!-- oid-check: ignore -->\n"
@@ -175,7 +175,7 @@ class CheckOidCitationsTests(unittest.TestCase):
             "operational state,high,"
             "https://www.rfc-editor.org/rfc/rfc2863.txt\n"
         ]
-        fabricated = "1.3.6.1.9.9.9.9.9"
+        fabricated = "1.3.6.1.9.9.9.9.9"  # oid-check: ignore -- this literal is deliberately uncited, used to test the checker itself
         _make_repo(
             self.tmp_path,
             oids_rows,
