@@ -222,14 +222,18 @@ class CredentialsFileTests(unittest.TestCase):
             path.unlink()
 
     def test_loads_v3_authpriv_credentials_from_a_file(self):
+        # decision 62: SNMP_USER, SNMP_AUTH_PASSPHRASE and SNMP_PRIV_PASSPHRASE
+        # are the canonical key names lib/snmp_common.sh (bash) already reads;
+        # SNMP_SECURITY_LEVEL is omitted here on purpose, to prove it defaults
+        # to authPriv, exactly as the bash toolkit's own default does.
         path = write_credentials_file(
             "# comment lines and blank lines are ignored\n"
             "SNMP_VERSION=v3\n"
-            "SNMP_USERNAME=auditor\n"
+            "SNMP_USER=auditor\n"
             "SNMP_AUTH_PROTOCOL=SHA\n"
-            "SNMP_AUTH_PASSWORD=correcthorsebattery\n"
+            "SNMP_AUTH_PASSPHRASE=correcthorsebattery\n"
             "SNMP_PRIV_PROTOCOL=AES128\n"
-            "SNMP_PRIV_PASSWORD=staplecorrecthorse\n"
+            "SNMP_PRIV_PASSPHRASE=staplecorrecthorse\n"
         )
         try:
             creds = load_credentials(path)
@@ -240,6 +244,102 @@ class CredentialsFileTests(unittest.TestCase):
         self.assertEqual(creds.auth_protocol, "SHA")
         self.assertEqual(creds.priv_protocol, "AES128")
         self.assertEqual(creds.security_level, "authPriv")
+
+    def test_loads_v3_authnopriv_credentials_with_an_explicit_security_level(self):
+        # decision 62: SNMP_SECURITY_LEVEL is read, not only derived, and an
+        # explicit authNoPriv backed by matching secrets is accepted.
+        path = write_credentials_file(
+            "SNMP_VERSION=v3\n"
+            "SNMP_SECURITY_LEVEL=authNoPriv\n"
+            "SNMP_USER=auditor\n"
+            "SNMP_AUTH_PROTOCOL=SHA\n"
+            "SNMP_AUTH_PASSPHRASE=correcthorsebattery\n"
+        )
+        try:
+            creds = load_credentials(path)
+        finally:
+            path.unlink()
+        self.assertEqual(creds.security_level, "authNoPriv")
+
+    def test_security_level_claiming_more_than_its_secrets_provide_is_refused(self):
+        # decision 62's contradiction case: the file says authPriv but never
+        # sets a privacy passphrase. Refused, not silently downgraded.
+        path = write_credentials_file(
+            "SNMP_VERSION=v3\n"
+            "SNMP_SECURITY_LEVEL=authPriv\n"
+            "SNMP_USER=auditor\n"
+            "SNMP_AUTH_PROTOCOL=SHA\n"
+            "SNMP_AUTH_PASSPHRASE=correcthorsebattery\n"
+        )
+        try:
+            with self.assertRaises(CredentialsError) as ctx:
+                load_credentials(path)
+            self.assertIn("SNMP_PRIV_PROTOCOL", str(ctx.exception))
+            self.assertIn("SNMP_PRIV_PASSPHRASE", str(ctx.exception))
+        finally:
+            path.unlink()
+
+    def test_security_level_defaults_to_authpriv_when_the_key_is_absent(self):
+        # Matches lib/snmp_common.sh's own default (decision 62): a v3 file
+        # with no SNMP_SECURITY_LEVEL and only auth secrets is refused for
+        # the same reason the explicit-authPriv case above is, not silently
+        # accepted as authNoPriv.
+        path = write_credentials_file(
+            "SNMP_VERSION=v3\n"
+            "SNMP_USER=auditor\n"
+            "SNMP_AUTH_PROTOCOL=SHA\n"
+            "SNMP_AUTH_PASSPHRASE=correcthorsebattery\n"
+        )
+        try:
+            with self.assertRaises(CredentialsError) as ctx:
+                load_credentials(path)
+            self.assertIn("SNMP_PRIV_PROTOCOL", str(ctx.exception))
+        finally:
+            path.unlink()
+
+    def test_an_invalid_security_level_value_is_refused(self):
+        path = write_credentials_file(
+            "SNMP_VERSION=v3\n"
+            "SNMP_SECURITY_LEVEL=superSecure\n"
+            "SNMP_USER=auditor\n"
+        )
+        try:
+            with self.assertRaises(CredentialsError) as ctx:
+                load_credentials(path)
+            self.assertIn("superSecure", str(ctx.exception))
+        finally:
+            path.unlink()
+
+    def test_the_old_python_only_key_names_are_refused_naming_the_canonical_one(self):
+        # decision 62: nothing has shipped yet, so this module's own former
+        # spellings are not kept on as silent aliases. A file still using one
+        # is refused, and the error names the canonical replacement rather
+        # than the key just being ignored.
+        path = write_credentials_file(
+            "SNMP_VERSION=v3\n"
+            "SNMP_USERNAME=auditor\n"
+            "SNMP_AUTH_PROTOCOL=SHA\n"
+            "SNMP_AUTH_PASSWORD=correcthorsebattery\n"
+        )
+        try:
+            with self.assertRaises(CredentialsError) as ctx:
+                load_credentials(path)
+            message = str(ctx.exception)
+            self.assertIn("SNMP_USERNAME", message)
+            self.assertIn("SNMP_USER", message)
+        finally:
+            path.unlink()
+
+    def test_an_unrecognised_key_is_refused_rather_than_silently_ignored(self):
+        path = write_credentials_file(
+            "SNMP_VERSION=v2c\nSNMP_COMMUNITY=public\nSNMP_TYPO=oops\n"
+        )
+        try:
+            with self.assertRaises(CredentialsError) as ctx:
+                load_credentials(path)
+            self.assertIn("SNMP_TYPO", str(ctx.exception))
+        finally:
+            path.unlink()
 
     def test_loads_snmp_context_from_a_file(self):
         path = write_credentials_file(
@@ -287,9 +387,9 @@ class CredentialsFileTests(unittest.TestCase):
         # is not a real SNMPv3 combination.
         path = write_credentials_file(
             "SNMP_VERSION=v3\n"
-            "SNMP_USERNAME=auditor\n"
+            "SNMP_USER=auditor\n"
             "SNMP_PRIV_PROTOCOL=AES128\n"
-            "SNMP_PRIV_PASSWORD=staplecorrecthorse\n"
+            "SNMP_PRIV_PASSPHRASE=staplecorrecthorse\n"
         )
         try:
             with self.assertRaises(CredentialsError):

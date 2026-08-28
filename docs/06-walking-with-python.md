@@ -162,9 +162,9 @@ because loading a file this process cannot prove is protected is the
 unsafe direction to guess in.
 
 One credentials file, one format, shared by both language toolkits
-(decision 51). The canonical spelling follows net-snmp's own vocabulary,
-the same one `lib/snmp_common.sh` (the bash toolkit) reads and writes,
-since that is what a network engineer already reads in `snmpget --help`:
+(decision 51). The key names follow net-snmp's own vocabulary, the same
+ones `lib/snmp_common.sh` (the bash toolkit) reads and writes, since that
+is what a network engineer already reads in `snmpget --help`:
 
 SNMPv2c:
 
@@ -177,25 +177,35 @@ SNMPv3 `authPriv`:
 
 ```
 SNMP_VERSION=3
-SNMP_USERNAME=auditor
+SNMP_SECURITY_LEVEL=authPriv
+SNMP_USER=auditor
 SNMP_AUTH_PROTOCOL=SHA
-SNMP_AUTH_PASSWORD=<passphrase>
-SNMP_PRIV_PROTOCOL=AES128
-SNMP_PRIV_PASSWORD=<passphrase>
+SNMP_AUTH_PASSPHRASE=<passphrase>
+SNMP_PRIV_PROTOCOL=AES
+SNMP_PRIV_PASSPHRASE=<passphrase>
 ```
 
-`load_credentials` also accepts this module's own older spellings
-(`SNMP_VERSION=v2c`/`v3`, and algorithm names without net-snmp's hyphen,
-such as `SHA256` for `SHA-256`), so a file written before this fix still
-loads; every file this repository ships uses the canonical, hyphenated,
-net-snmp spelling above. `SNMP_VERSION=1` is refused outright: this
-repository never speaks SNMPv1 (decision 5), and accepting it here would
-let a v1 file slip past `probe()`'s guarantee below, since `CommunityData`
-would build a v1 request while nothing else in this module expects one.
+`load_credentials` also accepts `SNMP_VERSION=v2c`/`v3` and algorithm
+names without net-snmp's hyphen, such as `SHA256` for `SHA-256`: those
+spellings were already shared between the two toolkits before this round.
+`SNMP_VERSION=1` is refused outright: this repository never speaks
+SNMPv1 (decision 5), and accepting it here would let a v1 file slip past
+`probe()`'s guarantee below, since `CommunityData` would build a v1
+request while nothing else in this module expects one.
 
-`SNMP_CONTEXT` is optional and blank by default. `security_level` is never
-read from the file directly. It is derived from which secrets are
-present, so a file cannot claim `authPriv` while leaving a passphrase out:
+This module's own former key names for a v3 file — `SNMP_USERNAME`,
+`SNMP_AUTH_PASSWORD`, `SNMP_PRIV_PASSWORD` — are refused, not accepted as
+aliases (decision 62): nothing has shipped against them, and a silent
+alias would let a typo of some other key pass unnoticed just as easily. A
+file using one of them, or any other key this format doesn't recognise,
+is refused with the canonical name in the error.
+
+`SNMP_CONTEXT` is optional and blank by default. `SNMP_SECURITY_LEVEL` is
+one of `noAuthNoPriv`, `authNoPriv` or `authPriv`; if the key is left out
+of a v3 file, it defaults to `authPriv`, matching `lib/snmp_common.sh`'s
+own default. Either way, whatever level is in force — stated or defaulted
+— is validated against which secrets the file actually sets, so a file can
+never claim `authPriv` while leaving a passphrase out:
 
 ```python
 from lib.snmpaudit.credentials import load_credentials

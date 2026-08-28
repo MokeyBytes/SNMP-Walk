@@ -12,16 +12,16 @@ file is read as data, never executed, so nothing in it can run code merely
 by being loaded.
 
 One credentials file, one format, shared by both language toolkits
-(decision 51): the key names and values follow net-snmp's own vocabulary,
-since that is what a network engineer already reads in ``snmpget --help``,
-and it is what ``lib/snmp_common.sh`` (the bash toolkit) writes and reads.
-Concretely, that means ``SNMP_VERSION=2c`` or ``SNMP_VERSION=3``, and
-protocol names such as ``SHA-256`` or ``AES-192``. This loader also accepts
-the pysnmp-flavoured spellings this module used to require on its own
-(``v2c``/``v3``, ``SHA256``/``AES192``) so a file written before this fix
-still loads, but every file this repository ships uses the canonical,
-net-snmp spelling. ``SNMP_VERSION=1`` is refused outright: this repository
-never speaks SNMPv1 (decision 5).
+(decision 51). The key names follow net-snmp's own vocabulary, since that
+is what a network engineer already reads in ``snmpget --help``, and it is
+what ``lib/snmp_common.sh`` (the bash toolkit) writes and reads. Nothing
+has shipped against this module's own former key names (``SNMP_USERNAME``,
+``SNMP_AUTH_PASSWORD``, ``SNMP_PRIV_PASSWORD``), so they are not kept on as
+silent aliases (decision 62): a file still using one is refused, and the
+error names the canonical replacement, rather than the key being silently
+ignored or a typo passing unnoticed. Version and algorithm spellings
+(``SNMP_VERSION=2c``/``v2c``, ``SHA-256``/``SHA256``) were already
+reconciled between the two toolkits and are unaffected by this.
 
 SNMPv2c file::
 
@@ -31,11 +31,12 @@ SNMPv2c file::
 SNMPv3 authPriv file::
 
     SNMP_VERSION=3
-    SNMP_USERNAME=auditor
+    SNMP_SECURITY_LEVEL=authPriv
+    SNMP_USER=auditor
     SNMP_AUTH_PROTOCOL=SHA
-    SNMP_AUTH_PASSWORD=<passphrase>
-    SNMP_PRIV_PROTOCOL=AES128
-    SNMP_PRIV_PASSWORD=<passphrase>
+    SNMP_AUTH_PASSPHRASE=<passphrase>
+    SNMP_PRIV_PROTOCOL=AES
+    SNMP_PRIV_PASSPHRASE=<passphrase>
 
 See docs/06-walking-with-python.md for the full field list, including the
 optional ``SNMP_CONTEXT``.
@@ -57,6 +58,40 @@ from pathlib import Path
 
 _KNOWN_VERSIONS = ("v2c", "v3")
 _VERSION_ALIASES = {"2c": "v2c", "v2c": "v2c", "3": "v3", "v3": "v3"}
+
+# The only keys this file format recognises (decision 62's canonical
+# vocabulary, matching lib/snmp_common.sh exactly).
+_ALLOWED_KEYS = frozenset(
+    {
+        "SNMP_VERSION",
+        "SNMP_COMMUNITY",
+        "SNMP_SECURITY_LEVEL",
+        "SNMP_USER",
+        "SNMP_AUTH_PROTOCOL",
+        "SNMP_AUTH_PASSPHRASE",
+        "SNMP_PRIV_PROTOCOL",
+        "SNMP_PRIV_PASSPHRASE",
+        "SNMP_CONTEXT",
+    }
+)
+
+# This module's own former spellings, kept only long enough to name the
+# canonical replacement in a refusal (decision 62: nothing has shipped
+# against these, so they are not accepted as silent aliases).
+_RENAMED_KEYS = {
+    "SNMP_USERNAME": "SNMP_USER",
+    "SNMP_AUTH_PASSWORD": "SNMP_AUTH_PASSPHRASE",
+    "SNMP_PRIV_PASSWORD": "SNMP_PRIV_PASSPHRASE",
+}
+
+_SECURITY_LEVELS = ("noAuthNoPriv", "authNoPriv", "authPriv")
+
+# lib/snmp_common.sh's own default when SNMP_SECURITY_LEVEL is left out of
+# a v3 file (decision 62): assume the strongest level, so a file has to
+# either supply every secret authPriv needs or say plainly that it wants
+# less. Matching that default here, rather than picking a python-only one,
+# is what keeps one file loading identically in both toolkits.
+_DEFAULT_V3_SECURITY_LEVEL = "authPriv"
 
 
 class CredentialsError(Exception):
@@ -82,14 +117,29 @@ class Credentials:
     priv_protocol: str | None = None
     priv_password: str | None = None
     context: str = field(default="")
+    # What the file's own SNMP_SECURITY_LEVEL said, once load_credentials
+    # has validated it against the secrets present. None for a v2c file, or
+    # for a Credentials built directly (as most of this module's own tests
+    # do) rather than through load_credentials; the security_level property
+    # below derives a value in that case instead.
+    stated_security_level: str | None = None
 
     @property
     def security_level(self) -> str:
-        """The USM security level implied by which secrets are set.
+        """The USM security level this credential set uses.
 
-        Not read from the file directly: it is derived, so a credentials
-        file can never claim ``authPriv`` while leaving out a passphrase.
+        Read from the file's own ``SNMP_SECURITY_LEVEL`` when
+        ``load_credentials`` set one (decision 62), since that is what
+        controls the ``-l`` net-snmp actually receives on the bash side.
+        Otherwise derived from which secrets are present, so a
+        directly-built ``Credentials`` — every use in this module's own
+        tests that doesn't go through ``load_credentials`` — still behaves
+        sensibly, and so a claim can never be stronger than what secrets
+        back it: ``load_credentials`` itself never lets a stated level
+        past validation without the secrets it needs.
         """
+        if self.stated_security_level is not None:
+            return self.stated_security_level
         if self.priv_protocol and self.priv_password:
             return "authPriv"
         if self.auth_protocol and self.auth_password:
@@ -130,6 +180,28 @@ def _parse_lines(text: str) -> dict[str, str]:
     return settings
 
 
+def _reject_unknown_keys(settings: dict[str, str], file_path: Path) -> None:
+    """decision 62: an unrecognised key is refused outright rather than
+    silently ignored, so a typo cannot pass unnoticed. One of this
+    module's own former key names gets a refusal naming its canonical
+    replacement; anything else gets the full list of recognised keys.
+    """
+    for key in settings:
+        if key in _ALLOWED_KEYS:
+            continue
+        if key in _RENAMED_KEYS:
+            raise CredentialsError(
+                f"{file_path}: {key} is not a recognised key. This "
+                f"repository's shared credentials format (decision 51) "
+                f"calls it {_RENAMED_KEYS[key]}; update the file to use "
+                f"that name instead."
+            )
+        raise CredentialsError(
+            f"{file_path}: unknown credentials key {key!r}. Recognised "
+            f"keys: {', '.join(sorted(_ALLOWED_KEYS))}."
+        )
+
+
 def _refuse_unless_protected(file_path: Path) -> None:
     """Fail closed (decision 60): refuse to read a credentials file that is
     world-readable, and refuse just as hard when its permissions cannot be
@@ -158,9 +230,9 @@ def load_credentials(path: str | Path) -> Credentials:
 
     Raises ``CredentialsError`` with a plain-English reason for anything
     that would otherwise fail later, and more confusingly, against the
-    agent: a missing file, a world-readable file, an unknown version, a v3
-    file with no username, or privacy configured without authentication,
-    which USM has no security level for at all.
+    agent: a missing file, a world-readable file, an unrecognised key, an
+    unknown version, a v3 file with no username, or a stated security
+    level that the file's own secrets don't back up.
     """
     file_path = Path(path)
     if not file_path.exists():
@@ -172,6 +244,7 @@ def load_credentials(path: str | Path) -> Credentials:
         raise CredentialsError(f"cannot read credentials file {file_path}: {exc}") from exc
 
     settings = _parse_lines(text)
+    _reject_unknown_keys(settings, file_path)
 
     raw_version = settings.get("SNMP_VERSION", "").strip().lower()
     version = _VERSION_ALIASES.get(raw_version)
@@ -185,11 +258,11 @@ def load_credentials(path: str | Path) -> Credentials:
     creds = Credentials(
         version=version,
         community=settings.get("SNMP_COMMUNITY") or None,
-        username=settings.get("SNMP_USERNAME") or None,
+        username=settings.get("SNMP_USER") or None,
         auth_protocol=settings.get("SNMP_AUTH_PROTOCOL") or None,
-        auth_password=settings.get("SNMP_AUTH_PASSWORD") or None,
+        auth_password=settings.get("SNMP_AUTH_PASSPHRASE") or None,
         priv_protocol=settings.get("SNMP_PRIV_PROTOCOL") or None,
-        priv_password=settings.get("SNMP_PRIV_PASSWORD") or None,
+        priv_password=settings.get("SNMP_PRIV_PASSPHRASE") or None,
         context=settings.get("SNMP_CONTEXT", ""),
     )
 
@@ -202,23 +275,53 @@ def load_credentials(path: str | Path) -> Credentials:
 
     # v3
     if not creds.username:
-        raise CredentialsError(f"{file_path}: SNMP_VERSION=v3 needs SNMP_USERNAME")
+        raise CredentialsError(f"{file_path}: SNMP_VERSION=v3 needs SNMP_USER")
 
     if bool(creds.auth_protocol) != bool(creds.auth_password):
         raise CredentialsError(
-            f"{file_path}: SNMP_AUTH_PROTOCOL and SNMP_AUTH_PASSWORD must both "
+            f"{file_path}: SNMP_AUTH_PROTOCOL and SNMP_AUTH_PASSPHRASE must both "
             "be set, or both left out"
         )
     if bool(creds.priv_protocol) != bool(creds.priv_password):
         raise CredentialsError(
-            f"{file_path}: SNMP_PRIV_PROTOCOL and SNMP_PRIV_PASSWORD must both "
+            f"{file_path}: SNMP_PRIV_PROTOCOL and SNMP_PRIV_PASSPHRASE must both "
             "be set, or both left out"
         )
     if creds.priv_protocol and not creds.auth_protocol:
         raise CredentialsError(
             f"{file_path}: privacy without authentication is not a real USM "
-            "security level; set SNMP_AUTH_PROTOCOL and SNMP_AUTH_PASSWORD too, "
+            "security level; set SNMP_AUTH_PROTOCOL and SNMP_AUTH_PASSPHRASE too, "
             "or drop the priv settings"
         )
 
+    # decision 62: read SNMP_SECURITY_LEVEL rather than only deriving it,
+    # and validate it against what the secrets actually provide — the same
+    # check lib/snmp_common.sh's own snmp_build_args performs before it
+    # will build a working -l for the client, so a file that passes this
+    # check on one toolkit passes it on the other.
+    raw_level = settings.get("SNMP_SECURITY_LEVEL", "").strip()
+    if raw_level:
+        if raw_level not in _SECURITY_LEVELS:
+            raise CredentialsError(
+                f"{file_path}: SNMP_SECURITY_LEVEL must be one of "
+                f"{', '.join(_SECURITY_LEVELS)}, got {raw_level!r}"
+            )
+        stated_level = raw_level
+    else:
+        stated_level = _DEFAULT_V3_SECURITY_LEVEL
+
+    if stated_level in ("authNoPriv", "authPriv") and not (
+        creds.auth_protocol and creds.auth_password
+    ):
+        raise CredentialsError(
+            f"{file_path}: SNMP_SECURITY_LEVEL={stated_level} needs "
+            "SNMP_AUTH_PROTOCOL and SNMP_AUTH_PASSPHRASE"
+        )
+    if stated_level == "authPriv" and not (creds.priv_protocol and creds.priv_password):
+        raise CredentialsError(
+            f"{file_path}: SNMP_SECURITY_LEVEL={stated_level} needs "
+            "SNMP_PRIV_PROTOCOL and SNMP_PRIV_PASSPHRASE"
+        )
+
+    creds.stated_security_level = stated_level
     return creds
