@@ -61,6 +61,13 @@ from ..errors import diagnose
 from . import Row, WalkError, is_strict_descendant, render_octets
 
 _NO_SUCH_MARKERS = ("No Such Instance", "No Such Object")
+# net-snmp's own end-of-view text (decision 64): the signal that a walk-
+# past-the-end line is fabricated, alongside the identifier check below.
+# Needed because when the walk runs off the end of the *whole* tree
+# partway through a column that does have data, this message carries the
+# last real row's OID, which genuinely is a strict descendant of the
+# requested prefix, so the identifier check alone lets it through.
+_END_OF_VIEW_MARKER = "No more variables left in this MIB View"
 
 # net-snmp's own -a/-x token spelling (see `snmpget --help`): plain names
 # for the algorithms every net-snmp build has had for years, hyphenated
@@ -193,6 +200,16 @@ _BARE_OID_VALUE = re.compile(r"^\.\d+(?:\.\d+)*$")
 
 
 def _looks_like_hex_octets(text: str) -> bool:
+    """Whether ``text`` (the content between net-snmp's own quotes,
+    unstripped) is a genuine hex dump rather than a printable string that
+    merely happens to look like one, such as the two-character hardware
+    revision ``A0`` (decision 65). Token shape alone cannot tell the two
+    apart: net-snmp's real signal is that a hex dump carries a trailing
+    space before the closing quote (one after every octet, including the
+    last), which no printable string does.
+    """
+    if not text.endswith(" "):
+        return False
     tokens = text.split()
     return bool(tokens) and all(_HEX_OCTET.match(token) for token in tokens)
 
@@ -299,6 +316,7 @@ class SubprocessBackend:
             raise WalkError(diagnose(message))
 
         rows: list[Row] = []
+        last_oid: str | None = None
         for line in result.stdout.splitlines():
             line = line.strip()
             if not line or _is_absent_marker(line):
@@ -311,5 +329,16 @@ class SubprocessBackend:
                 # fake data row carrying the last OID it saw, which is
                 # never a descendant of a prefix with no data at all.
                 continue
+            if _END_OF_VIEW_MARKER in value or row_oid == last_oid:
+                # decision 64: the shape the check above alone misses.
+                # When the walk runs off the end of the *whole* tree
+                # partway through a column that does have data, net-snmp
+                # repeats the last real row's OID beside this message, and
+                # that OID *is* a strict descendant of the requested
+                # prefix. The message text is the primary signal; a row
+                # repeating the immediately preceding OID is a second,
+                # independent one, in case the exact wording ever differs.
+                continue
             rows.append(Row(row_oid, _normalise_cli_value(value)))
+            last_oid = row_oid
         return rows
